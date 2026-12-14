@@ -14,7 +14,7 @@ fi
 
 if [ ! -f .env ]; then
   echo "Creating .env with a random session secret..."
-  node -e "const fs=require('fs'),c=require('crypto');fs.writeFileSync('.env','PORT=3000\nSESSION_SECRET='+c.randomBytes(32).toString('hex')+'\nDATA_DIR=./data\nMAX_FILE_MB=25\nQUOTA_MB=500\n')"
+  node -e "const fs=require('fs'),c=require('crypto');fs.writeFileSync('.env','PORT=3000\nSESSION_SECRET='+c.randomBytes(32).toString('hex')+'\nDATA_DIR=./data\nMAX_FILE_MB=1024\nQUOTA_MB=500\nADMIN_USERNAME=admin\n')"
 fi
 
 echo

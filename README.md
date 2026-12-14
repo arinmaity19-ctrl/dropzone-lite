@@ -10,10 +10,14 @@ database to install.
 
 - Username/password accounts with scrypt password hashing
 - Signed, `HttpOnly`, `SameSite=Lax` session cookies (7 days)
-- Drag & drop uploads with progress bar, per-file size limit and per-user storage quota
+- Drag & drop uploads with progress, multiple files at once, 1 GB per-file limit and per-user quota
+- **Folders**: group files, rename, delete, move files in bulk
+- **Multi-select**: tick files to download them as one `.zip`, move or delete together
+- **Inline preview**: play video/audio and view images without downloading (HTTP Range streaming)
 - Download and delete your own files; nobody else can see or touch them
-- **Share links** (`/s/<secret>`) that require the recipient to sign in, revocable anytime
-- **Per-account sharing**: send a file to another username; it appears in their “Shared with me” list
+- **Share links** (`/s/<secret>`) for files *and* folders, revocable anytime
+- **Per-account sharing**: send a file or folder to another username; it appears in their “Shared with me” list
+- **Admin panel**: list users, set storage quota (0 = unlimited), allow/block uploads, grant admin, reset passwords, delete accounts
 - Rate limiting on login/registration, CSRF origin check, security headers
 - Zero external services: metadata in `data/db.json`, files in `data/uploads/`
 - Dockerfile, Render blueprint, and GitHub Actions CI included
@@ -50,10 +54,16 @@ local testing but **not** for production — sessions reset on restart.
 | `PORT`           | `3000`   | HTTP port                                                      |
 | `SESSION_SECRET` | random   | HMAC key for session cookies. **Required** when `NODE_ENV=production`. |
 | `DATA_DIR`       | `./data` | Where `db.json` and `uploads/` live. Mount a volume here.       |
-| `MAX_FILE_MB`    | `25`     | Maximum size of one upload                                     |
-| `QUOTA_MB`       | `500`    | Total storage per user                                         |
+| `MAX_FILE_MB`    | `1024`   | Maximum size of one upload (1 GB)                              |
+| `QUOTA_MB`       | `500`    | Default total storage per user; admins can override per account |
+| `ADMIN_USERNAME` | `admin`  | Admin account created on first start                            |
+| `ADMIN_PASSWORD` | random   | Admin password; if unset it is generated, logged and saved to `data/ADMIN_PASSWORD.txt` |
 | `NODE_ENV`       | —        | Set to `production` behind HTTPS (secure cookies, strict secret) |
 | `PUBLIC_URL`     | derived  | Optional base URL for generated share links, e.g. `https://my-pc.tailnet.ts.net` |
+
+On first start the app creates an admin account. If `ADMIN_PASSWORD` is not set, the password is
+printed in the server logs and written to `data/ADMIN_PASSWORD.txt` — read it, sign in, and change it
+from the admin panel. The admin has unlimited storage and can manage every account.
 
 Generate a secret:
 
@@ -71,15 +81,30 @@ All endpoints are JSON except the upload/download routes.
 | `POST`   | `/api/auth/login`         | —    | `{ username, password }` → account   |
 | `POST`   | `/api/auth/logout`        | —    | Clears the session cookie            |
 | `GET`    | `/api/me`                 | —    | `{ user }` or `{ user: null }`       |
-| `GET`    | `/api/files`              | ✓    | List your files, files shared with you, and usage |
-| `POST`   | `/api/files`              | ✓    | multipart form field `file`          |
+| `GET`    | `/api/files`              | ✓    | List your files, folders, shared items and usage |
+| `POST`   | `/api/files`              | ✓    | multipart form field `file`, optional `folderId` |
+| `GET`    | `/api/files/zip?ids=a,b`  | ✓    | Download several accessible files as one `.zip` |
+| `GET`    | `/api/files/:id/raw`      | ✓    | Inline stream (Range-aware) for video/audio/image |
 | `GET`    | `/api/files/:id/download` | ✓    | Download a file you own or one shared with you |
+| `POST`   | `/api/files/:id/move`     | ✓    | `{ folderId }` → move a file (or `null` for no folder) |
 | `DELETE` | `/api/files/:id`          | ✓    | Delete a file you own                |
+| `POST`   | `/api/folders`            | ✓    | `{ name }` → create a folder         |
+| `PATCH`  | `/api/folders/:id`        | ✓    | `{ name }` → rename                  |
+| `DELETE` | `/api/folders/:id`        | ✓    | Delete a folder (files move to “All files”) |
 | `POST`   | `/api/files/:id/share/link` | ✓  | Create/reuse a revocable share link  |
 | `DELETE` | `/api/files/:id/share/link` | ✓  | Revoke the share link                |
 | `POST`   | `/api/files/:id/share`    | ✓    | `{ username }` → share with an account |
 | `DELETE` | `/api/files/:id/share/:userId` | ✓ | Stop sharing with an account      |
-| `GET`    | `/s/:token`               | ✓    | Share link: redirects to sign-in, then downloads |
+| `POST`   | `/api/folders/:id/share/link` | ✓ | Create/reuse a folder share link   |
+| `DELETE` | `/api/folders/:id/share/link` | ✓ | Revoke the folder share link       |
+| `POST`   | `/api/folders/:id/share`  | ✓    | `{ username }` → share a folder with an account |
+| `DELETE` | `/api/folders/:id/share/:userId` | ✓ | Stop sharing a folder        |
+| `GET`    | `/api/admin/users`        | admin | List accounts with usage, quota and flags |
+| `PATCH`  | `/api/admin/users/:id`    | admin | `{ quotaMb, canUpload, isAdmin }` |
+| `POST`   | `/api/admin/users/:id/password` | admin | `{ password }` → reset a password |
+| `DELETE` | `/api/admin/users/:id`    | admin | Delete an account and its files      |
+| `GET`    | `/s/:token`               | ✓    | File share: redirects to sign-in, then downloads |
+| `GET`    | `/s/:token`               | ✓    | Folder share: browse page with previews          |
 
 ## Tests
 
@@ -88,7 +113,8 @@ npm test
 ```
 
 The integration tests boot the real server on a random port with a temporary data directory and
-cover registration, login, upload, download, deletion, and cross-account isolation.
+cover registration, login, uploads, downloads, deletion, cross-account isolation, share links,
+folders, folder sharing, Range requests, bulk zip and the admin API.
 
 ## Deploy
 
@@ -200,11 +226,12 @@ Set `NODE_ENV=production`, a strong `SESSION_SECRET`, and a persistent `DATA_DIR
 
 ```
 server.js              entry point
-src/app.js             Express app, routes, auth and sharing middleware
+src/app.js             Express app, routes, auth, sharing, admin, streaming
 src/auth.js            scrypt hashing + signed session tokens
-src/store.js           JSON persistence for users/files/shares
+src/store.js           JSON persistence for users/files/folders/shares
+src/zip.js             tiny dependency-free streaming zip writer
 public/                static frontend (HTML/CSS/JS, no build step)
-test/app.test.js       node:test integration tests (8)
+test/app.test.js       node:test integration tests (14)
 render.yaml            Render blueprint
 Dockerfile             container image
 start.bat / start.sh   one-command local / Codespaces launcher
@@ -218,6 +245,9 @@ start.bat / start.sh   one-command local / Codespaces launcher
 - Sessions are HMAC-SHA256 signed; cookies are `HttpOnly`, `SameSite=Lax`, and `Secure` in production.
 - Uploaded bytes are stored under random UUID filenames, so user-supplied names never touch the filesystem path.
 - Ownership is checked on every file operation; other users get a 404.
+- Folder shares and per-account shares are checked on every read/download; recipients can never
+  delete, move or re-share someone else’s files.
+- Admin routes require `isAdmin`; admins cannot demote or delete their own account.
 - State-changing requests with a foreign `Origin` are rejected.
 
 This is a compact starter, not a hardened product. For real-world use add: email verification,

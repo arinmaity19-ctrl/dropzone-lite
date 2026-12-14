@@ -2,11 +2,13 @@ import express from 'express';
 import multer from 'multer';
 import cookieParser from 'cookie-parser';
 import path from 'node:path';
+import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 import { Store } from './store.js';
+import { sendZip } from './zip.js';
 import {
   SESSION_COOKIE,
   SESSION_MAX_AGE_MS,
@@ -20,9 +22,94 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 
 const USERNAME_RE = /^[a-zA-Z0-9_.-]{3,32}$/;
+const MAX_QUOTA_MB = 1_000_000;
+
+const EXT_TYPES = {
+  mp4: 'video/mp4',
+  m4v: 'video/mp4',
+  webm: 'video/webm',
+  ogv: 'video/ogg',
+  mov: 'video/quicktime',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  oga: 'audio/ogg',
+  m4a: 'audio/mp4',
+  aac: 'audio/aac',
+  flac: 'audio/flac',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  avif: 'image/avif',
+  bmp: 'image/bmp',
+  ico: 'image/x-icon',
+};
+
+function inlineType(file) {
+  const ext = String(file.name).split('.').pop().toLowerCase();
+  if (EXT_TYPES[ext]) return EXT_TYPES[ext];
+  const mime = String(file.mime || '').toLowerCase();
+  if (/^(video|audio|image)\//.test(mime) && !mime.includes('svg')) return mime;
+  return null;
+}
+
+function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  const value = bytes / 1024 ** i;
+  return `${value >= 10 || i === 0 ? Math.round(value) : value.toFixed(1)} ${units[i]}`;
+}
+
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, (ch) => {
+    switch (ch) {
+      case '&':
+        return '&amp;';
+      case '<':
+        return '&lt;';
+      case '>':
+        return '&gt;';
+      case '"':
+        return '&quot;';
+      default:
+        return '&#39;';
+    }
+  });
+}
+
+function cleanFolderName(value) {
+  const name = String(value ?? '')
+    .trim()
+    .replace(/\s+/g, ' ');
+  if (name.length < 1 || name.length > 64) return null;
+  if (/[\\/\u0000-\u001f]/.test(name)) return null;
+  return name;
+}
 
 function publicUser(user) {
-  return { id: user.id, username: user.username, createdAt: user.createdAt };
+  return {
+    id: user.id,
+    username: user.username,
+    createdAt: user.createdAt,
+    isAdmin: Boolean(user.isAdmin),
+  };
+}
+
+function adminUserJson(user, store) {
+  return {
+    id: user.id,
+    username: user.username,
+    createdAt: user.createdAt,
+    isAdmin: Boolean(user.isAdmin),
+    canUpload: user.canUpload !== false,
+    quotaMb: Number.isFinite(user.quotaMb) ? user.quotaMb : null,
+    usedBytes: store.usedBytes(user.id),
+    fileCount: store.listFiles(user.id).length,
+    folderCount: store.listFolders(user.id).length,
+  };
 }
 
 function hashIp(ip) {
@@ -62,11 +149,49 @@ export async function createApp(options = {}) {
   }
   const sessionSecret = secret || crypto.randomBytes(32).toString('hex');
 
-  const maxFileBytes = Number(options.maxFileBytes || process.env.MAX_FILE_MB || 25) * 1024 * 1024;
-  const quotaBytes = Number(options.quotaBytes || process.env.QUOTA_MB || 500) * 1024 * 1024;
+  const maxFileMb = Number(options.maxFileMb || process.env.MAX_FILE_MB || 1024);
+  const maxFileBytes = maxFileMb * 1024 * 1024;
+  const defaultQuotaBytes = Number(options.quotaBytes || process.env.QUOTA_MB || 500) * 1024 * 1024;
 
   const store = new Store(dataDir);
   await store.init();
+
+  // --- admin bootstrap ------------------------------------------------------
+  const adminUsername = String(options.adminUsername || process.env.ADMIN_USERNAME || 'admin').trim();
+  const adminPassword = options.adminPassword || process.env.ADMIN_PASSWORD;
+
+  if (!store.findUserByUsername(adminUsername)) {
+    let password = adminPassword;
+    let generated = false;
+    if (!password) {
+      password = crypto.randomBytes(9).toString('base64url');
+      generated = true;
+    }
+    await store.createUser({
+      username: adminUsername,
+      passwordHash: await hashPassword(password),
+      isAdmin: true,
+      canUpload: true,
+      quotaMb: 0, // unlimited
+    });
+
+    if (generated) {
+      const credFile = path.join(dataDir, 'ADMIN_PASSWORD.txt');
+      await fsp
+        .writeFile(
+          credFile,
+          `Admin username: ${adminUsername}\nAdmin password: ${password}\n\n` +
+            'Sign in with these, then change the password from your account or the admin panel.\n',
+          { mode: 0o600 },
+        )
+        .catch(() => {});
+      console.log(`[admin] Created admin "${adminUsername}".`);
+      console.log(`[admin] Password: ${password}`);
+      console.log(`[admin] Also saved to ${credFile}`);
+    } else {
+      console.log(`[admin] Created admin account "${adminUsername}".`);
+    }
+  }
 
   const upload = multer({
     storage: multer.diskStorage({
@@ -88,7 +213,7 @@ export async function createApp(options = {}) {
   });
 
   app.use(cookieParser());
-  app.use(express.json({ limit: '16kb' }));
+  app.use(express.json({ limit: '64kb' }));
   app.use(express.static(PUBLIC_DIR, { index: 'index.html', maxAge: isProd ? '1h' : 0 }));
 
   // Block cross-origin state-changing requests (basic CSRF guard on top of
@@ -97,9 +222,6 @@ export async function createApp(options = {}) {
   // own same-origin signal.
   app.use((req, res, next) => {
     if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
-
-    // Sec-Fetch-Site is set by the browser and cannot be forged by page
-    // scripts, so a same-origin request is safe even if a proxy rewrote Host.
     if (req.headers['sec-fetch-site'] === 'same-origin') return next();
 
     const origin = req.headers.origin;
@@ -133,11 +255,22 @@ export async function createApp(options = {}) {
     return next();
   });
 
-  function requireAuth(req, res, next) {
+  function currentUser(req) {
     const payload = verifySession(req.cookies?.[SESSION_COOKIE], sessionSecret);
-    const user = payload ? store.findUserById(payload.uid) : null;
+    return payload ? store.findUserById(payload.uid) : null;
+  }
+
+  function requireAuth(req, res, next) {
+    const user = currentUser(req);
     if (!user) return res.status(401).json({ error: 'Not signed in.' });
     req.user = user;
+    return next();
+  }
+
+  function requireAdmin(req, res, next) {
+    if (!req.user?.isAdmin) {
+      return res.status(403).json({ error: 'Admin access required.' });
+    }
     return next();
   }
 
@@ -156,12 +289,27 @@ export async function createApp(options = {}) {
     return configured || `${req.protocol}://${req.get('host')}`;
   }
 
+  function effectiveQuota(user) {
+    // null -> server default, 0 -> unlimited, otherwise MB override.
+    if (!Number.isFinite(user.quotaMb)) return defaultQuotaBytes;
+    return user.quotaMb === 0 ? 0 : user.quotaMb * 1024 * 1024;
+  }
+
+  function usageJson(user) {
+    return {
+      used: store.usedBytes(user.id),
+      quota: effectiveQuota(user),
+      unlimited: effectiveQuota(user) === 0,
+    };
+  }
+
   function ownFileJson(file, base) {
     return {
       id: file.id,
       name: file.name,
       size: file.size,
       mime: file.mime,
+      folderId: file.folderId || null,
       createdAt: file.createdAt,
       shareToken: file.shareToken || null,
       shareUrl: file.shareToken && base ? `${base}/s/${file.shareToken}` : null,
@@ -172,8 +320,113 @@ export async function createApp(options = {}) {
     };
   }
 
+  function folderJson(folder, base) {
+    const files = store.listFolderFiles(folder.id);
+    return {
+      id: folder.id,
+      name: folder.name,
+      createdAt: folder.createdAt,
+      fileCount: files.length,
+      size: files.reduce((sum, f) => sum + f.size, 0),
+      shareToken: folder.shareToken || null,
+      shareUrl: folder.shareToken && base ? `${base}/s/${folder.shareToken}` : null,
+      sharedWith: (folder.sharedWith || [])
+        .map((uid) => store.findUserById(uid))
+        .filter(Boolean)
+        .map((u) => ({ id: u.id, username: u.username })),
+    };
+  }
+
+  function sharedFileJson(file, folder) {
+    const owner = store.findUserById(file.userId);
+    return {
+      id: file.id,
+      name: file.name,
+      size: file.size,
+      mime: file.mime,
+      createdAt: file.createdAt,
+      owner: owner ? owner.username : 'unknown',
+      folderId: folder ? folder.id : file.folderId || null,
+      folder: folder ? folder.name : null,
+    };
+  }
+
+  function folderAccessible(file, userId) {
+    if (!file.folderId) return false;
+    const folder = store.getFolder(file.folderId);
+    return Boolean(
+      folder && folder.userId === file.userId && (folder.sharedWith || []).includes(userId),
+    );
+  }
+
   function canAccessFile(file, userId) {
-    return file.userId === userId || (file.sharedWith || []).includes(userId);
+    return (
+      file.userId === userId ||
+      (file.sharedWith || []).includes(userId) ||
+      folderAccessible(file, userId)
+    );
+  }
+
+  async function serveRaw(req, res, file) {
+    const filePath = path.join(store.uploadDir, file.id);
+    let stat;
+    try {
+      stat = await fsp.stat(filePath);
+    } catch {
+      return res.status(404).json({ error: 'File data is missing.' });
+    }
+
+    const type = inlineType(file);
+    res.setHeader('Content-Type', type || 'application/octet-stream');
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'private, max-age=0');
+    res.setHeader(
+      'Content-Disposition',
+      `${type ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+    );
+
+    if (stat.size === 0) {
+      res.setHeader('Content-Length', '0');
+      return res.status(200).end();
+    }
+
+    let start = 0;
+    let end = stat.size - 1;
+    const rangeHeader = req.headers.range;
+
+    if (rangeHeader) {
+      const match = /^bytes=(\d*)-(\d*)$/.exec(String(rangeHeader));
+      if (!match || (match[1] === '' && match[2] === '')) {
+        res.setHeader('Content-Range', `bytes */${stat.size}`);
+        return res.status(416).end();
+      }
+      if (match[1] === '') {
+        const suffix = Number(match[2]);
+        if (!suffix) {
+          res.setHeader('Content-Range', `bytes */${stat.size}`);
+          return res.status(416).end();
+        }
+        start = Math.max(0, stat.size - suffix);
+      } else {
+        start = Number(match[1]);
+        if (match[2] !== '') end = Number(match[2]);
+      }
+      if (start >= stat.size || start > end) {
+        res.setHeader('Content-Range', `bytes */${stat.size}`);
+        return res.status(416).end();
+      }
+      end = Math.min(end, stat.size - 1);
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${stat.size}`);
+    }
+
+    res.setHeader('Content-Length', String(end - start + 1));
+    if (req.method === 'HEAD') return res.end();
+
+    const stream = fs.createReadStream(filePath, { start, end });
+    stream.on('error', () => res.destroy());
+    stream.pipe(res);
+    return undefined;
   }
 
   const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 30 });
@@ -214,7 +467,6 @@ export async function createApp(options = {}) {
       const password = String(req.body?.password ?? '');
       const user = store.findUserByUsername(username);
 
-      // Always run a hash comparison to keep timing roughly constant.
       const ok = user
         ? await verifyPassword(password, user.passwordHash)
         : await verifyPassword(password, 'scrypt$16384$8$1$AAAA$AAAA');
@@ -235,8 +487,7 @@ export async function createApp(options = {}) {
   });
 
   app.get('/api/me', (req, res) => {
-    const payload = verifySession(req.cookies?.[SESSION_COOKIE], sessionSecret);
-    const user = payload ? store.findUserById(payload.uid) : null;
+    const user = currentUser(req);
     res.json({ user: user ? publicUser(user) : null });
   });
 
@@ -244,22 +495,36 @@ export async function createApp(options = {}) {
 
   app.get('/api/files', requireAuth, (req, res) => {
     const base = shareBase(req);
-    const files = store.listFiles(req.user.id).map((f) => ownFileJson(f, base));
-    const shared = store.listSharedWithMe(req.user.id).map((f) => {
-      const owner = store.findUserById(f.userId);
+    const user = req.user;
+
+    const files = store.listFiles(user.id).map((f) => ownFileJson(f, base));
+    const folders = store.listFolders(user.id).map((f) => folderJson(f, base));
+
+    const sharedFolderRecords = store.listFoldersSharedWith(user.id);
+    const sharedFolderIds = new Set(sharedFolderRecords.map((f) => f.id));
+    const sharedFolders = sharedFolderRecords.map((folder) => {
+      const owner = store.findUserById(folder.userId);
       return {
-        id: f.id,
-        name: f.name,
-        size: f.size,
-        mime: f.mime,
-        createdAt: f.createdAt,
+        id: folder.id,
+        name: folder.name,
         owner: owner ? owner.username : 'unknown',
+        createdAt: folder.createdAt,
+        files: store.listFolderFiles(folder.id).map((f) => sharedFileJson(f, folder)),
       };
     });
+
+    const shared = store
+      .listSharedWithMe(user.id)
+      .filter((f) => !f.folderId || !sharedFolderIds.has(f.folderId))
+      .map((f) => sharedFileJson(f, f.folderId ? store.getFolder(f.folderId) : null));
+
     res.json({
       files,
+      folders,
       shared,
-      usage: { used: store.usedBytes(req.user.id), quota: quotaBytes },
+      sharedFolders,
+      usage: usageJson(user),
+      limits: { maxFileMb },
     });
   });
 
@@ -267,22 +532,42 @@ export async function createApp(options = {}) {
     upload.single('file')(req, res, async (err) => {
       if (err) {
         if (err.code === 'LIMIT_FILE_SIZE') {
-          return res.status(413).json({ error: `File is larger than ${Math.round(maxFileBytes / 1024 / 1024)} MB.` });
+          await fsp.unlink(req.file?.path ?? '').catch(() => {});
+          return res
+            .status(413)
+            .json({ error: `File is larger than ${Math.round(maxFileBytes / 1024 / 1024)} MB.` });
         }
         return next(err);
       }
       if (!req.file) return res.status(400).json({ error: 'No file was uploaded.' });
 
       try {
-        const used = store.usedBytes(req.user.id);
-        if (used + req.file.size > quotaBytes) {
+        if (req.user.canUpload === false) {
+          await fsp.unlink(req.file.path).catch(() => {});
+          return res.status(403).json({ error: 'Uploads are disabled for your account by the admin.' });
+        }
+
+        let folderId = req.body?.folderId ? String(req.body.folderId) : null;
+        if (folderId) {
+          const folder = store.getFolder(folderId);
+          if (!folder || folder.userId !== req.user.id) {
+            await fsp.unlink(req.file.path).catch(() => {});
+            return res.status(400).json({ error: 'That folder does not exist.' });
+          }
+        } else {
+          folderId = null;
+        }
+
+        const quota = effectiveQuota(req.user);
+        if (quota > 0 && store.usedBytes(req.user.id) + req.file.size > quota) {
           await fsp.unlink(req.file.path).catch(() => {});
           return res.status(413).json({
-            error: `Storage quota exceeded (${Math.round(quotaBytes / 1024 / 1024)} MB total).`,
+            error: quota === 0
+              ? 'Storage quota exceeded.'
+              : `Storage quota exceeded (${Math.round(quota / 1024 / 1024)} MB total).`,
           });
         }
 
-        // Keep only a sane, display-safe name; bytes live under the random id.
         const original = path.basename(req.file.originalname || 'file').slice(0, 200) || 'file';
 
         const file = await store.addFile({
@@ -291,16 +576,78 @@ export async function createApp(options = {}) {
           name: original,
           size: req.file.size,
           mime: req.file.mimetype,
+          folderId,
         });
 
         return res.status(201).json({
-          file: { id: file.id, name: file.name, size: file.size, mime: file.mime, createdAt: file.createdAt },
-          usage: { used: store.usedBytes(req.user.id), quota: quotaBytes },
+          file: ownFileJson(file, shareBase(req)),
+          usage: usageJson(req.user),
         });
       } catch (e) {
         return next(e);
       }
     });
+  });
+
+  app.post('/api/files/:id/move', requireAuth, async (req, res, next) => {
+    try {
+      const file = store.getFile(req.params.id);
+      if (!file || file.userId !== req.user.id) {
+        return res.status(404).json({ error: 'File not found.' });
+      }
+
+      const folderId = req.body?.folderId ? String(req.body.folderId) : null;
+      if (folderId) {
+        const folder = store.getFolder(folderId);
+        if (!folder || folder.userId !== req.user.id) {
+          return res.status(400).json({ error: 'That folder does not exist.' });
+        }
+      }
+
+      const updated = await store.setFileFolder(file.id, folderId);
+      return res.json({ file: ownFileJson(updated, shareBase(req)) });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.get('/api/files/zip', requireAuth, async (req, res) => {
+    const ids = String(req.query.ids || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 200);
+
+    if (ids.length === 0) {
+      return res.status(400).json({ error: 'No files selected.' });
+    }
+
+    const entries = [];
+    for (const id of ids) {
+      const file = store.getFile(id);
+      if (!file || !canAccessFile(file, req.user.id)) continue;
+      entries.push({ name: file.name, path: path.join(store.uploadDir, file.id), size: file.size });
+    }
+
+    if (entries.length === 0) {
+      return res.status(404).json({ error: 'No accessible files selected.' });
+    }
+
+    try {
+      await sendZip(res, entries);
+    } catch (err) {
+      if (res.headersSent) res.destroy(err);
+      else res.status(500).json({ error: 'Could not build the zip.' });
+    }
+    return undefined;
+  });
+
+  app.get('/api/files/:id/raw', requireAuth, async (req, res) => {
+    const file = store.getFile(req.params.id);
+    if (!file || !canAccessFile(file, req.user.id)) {
+      return res.status(404).json({ error: 'File not found.' });
+    }
+    return serveRaw(req, res, file);
   });
 
   app.get('/api/files/:id/download', requireAuth, (req, res, next) => {
@@ -328,7 +675,131 @@ export async function createApp(options = {}) {
     }
   });
 
-  // --- sharing -------------------------------------------------------------
+  // --- folders -------------------------------------------------------------
+
+  app.post('/api/folders', requireAuth, async (req, res, next) => {
+    try {
+      const name = cleanFolderName(req.body?.name);
+      if (!name) {
+        return res.status(400).json({ error: 'Folder name must be 1-64 characters.' });
+      }
+      if (store.findFolderByName(req.user.id, name)) {
+        return res.status(409).json({ error: 'You already have a folder with that name.' });
+      }
+      const folder = await store.createFolder({
+        id: crypto.randomUUID(),
+        userId: req.user.id,
+        name,
+      });
+      return res.status(201).json({ folder: folderJson(folder, shareBase(req)) });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.patch('/api/folders/:id', requireAuth, async (req, res, next) => {
+    try {
+      const folder = store.getFolder(req.params.id);
+      if (!folder || folder.userId !== req.user.id) {
+        return res.status(404).json({ error: 'Folder not found.' });
+      }
+      const name = cleanFolderName(req.body?.name);
+      if (!name) {
+        return res.status(400).json({ error: 'Folder name must be 1-64 characters.' });
+      }
+      const clash = store.findFolderByName(req.user.id, name);
+      if (clash && clash.id !== folder.id) {
+        return res.status(409).json({ error: 'You already have a folder with that name.' });
+      }
+      const updated = await store.renameFolder(folder.id, name);
+      return res.json({ folder: folderJson(updated, shareBase(req)) });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.delete('/api/folders/:id', requireAuth, async (req, res, next) => {
+    try {
+      const folder = store.getFolder(req.params.id);
+      if (!folder || folder.userId !== req.user.id) {
+        return res.status(404).json({ error: 'Folder not found.' });
+      }
+      await store.removeFolder(folder.id);
+      return res.status(204).end();
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  // --- folder sharing ------------------------------------------------------
+
+  app.post('/api/folders/:id/share/link', requireAuth, async (req, res, next) => {
+    try {
+      const folder = store.getFolder(req.params.id);
+      if (!folder || folder.userId !== req.user.id) {
+        return res.status(404).json({ error: 'Folder not found.' });
+      }
+      let token = folder.shareToken;
+      if (!token) {
+        token = crypto.randomBytes(24).toString('base64url');
+        await store.setFolderShareToken(folder.id, token);
+      }
+      return res.json({ token, url: `${shareBase(req)}/s/${token}` });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.delete('/api/folders/:id/share/link', requireAuth, async (req, res, next) => {
+    try {
+      const folder = store.getFolder(req.params.id);
+      if (!folder || folder.userId !== req.user.id) {
+        return res.status(404).json({ error: 'Folder not found.' });
+      }
+      await store.setFolderShareToken(folder.id, null);
+      return res.status(204).end();
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.post('/api/folders/:id/share', requireAuth, async (req, res, next) => {
+    try {
+      const folder = store.getFolder(req.params.id);
+      if (!folder || folder.userId !== req.user.id) {
+        return res.status(404).json({ error: 'Folder not found.' });
+      }
+
+      const username = String(req.body?.username ?? '').trim();
+      if (!username) return res.status(400).json({ error: 'Enter a username.' });
+
+      const target = store.findUserByUsername(username);
+      if (!target) return res.status(404).json({ error: 'No account with that username.' });
+      if (target.id === req.user.id) {
+        return res.status(400).json({ error: 'You already own this folder.' });
+      }
+
+      const updated = await store.addFolderSharedUser(folder.id, target.id);
+      return res.status(201).json({ sharedWith: folderJson(updated, shareBase(req)).sharedWith });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.delete('/api/folders/:id/share/:userId', requireAuth, async (req, res, next) => {
+    try {
+      const folder = store.getFolder(req.params.id);
+      if (!folder || folder.userId !== req.user.id) {
+        return res.status(404).json({ error: 'Folder not found.' });
+      }
+      await store.removeFolderSharedUser(folder.id, req.params.userId);
+      return res.status(204).end();
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  // --- file sharing --------------------------------------------------------
 
   app.post('/api/files/:id/share/link', requireAuth, async (req, res, next) => {
     try {
@@ -341,10 +812,7 @@ export async function createApp(options = {}) {
         token = crypto.randomBytes(24).toString('base64url');
         await store.setShareToken(file.id, token);
       }
-      return res.json({
-        token,
-        url: `${shareBase(req)}/s/${token}`,
-      });
+      return res.json({ token, url: `${shareBase(req)}/s/${token}` });
     } catch (err) {
       return next(err);
     }
@@ -371,14 +839,10 @@ export async function createApp(options = {}) {
       }
 
       const username = String(req.body?.username ?? '').trim();
-      if (!username) {
-        return res.status(400).json({ error: 'Enter a username.' });
-      }
+      if (!username) return res.status(400).json({ error: 'Enter a username.' });
 
       const target = store.findUserByUsername(username);
-      if (!target) {
-        return res.status(404).json({ error: 'No account with that username.' });
-      }
+      if (!target) return res.status(404).json({ error: 'No account with that username.' });
       if (target.id === req.user.id) {
         return res.status(400).json({ error: 'You already own this file.' });
       }
@@ -403,32 +867,212 @@ export async function createApp(options = {}) {
     }
   });
 
+  // --- admin ---------------------------------------------------------------
+
+  app.get('/api/admin/users', requireAuth, requireAdmin, (_req, res) => {
+    res.json({
+      users: store.listUsers().map((u) => adminUserJson(u, store)),
+      defaults: {
+        quotaMb: Math.round(defaultQuotaBytes / 1024 / 1024),
+        maxFileMb,
+      },
+    });
+  });
+
+  app.patch('/api/admin/users/:id', requireAuth, requireAdmin, async (req, res, next) => {
+    try {
+      const target = store.findUserById(req.params.id);
+      if (!target) return res.status(404).json({ error: 'User not found.' });
+
+      const patch = {};
+      const body = req.body || {};
+
+      if (Object.prototype.hasOwnProperty.call(body, 'quotaMb')) {
+        if (body.quotaMb === null || body.quotaMb === '') {
+          patch.quotaMb = null;
+        } else {
+          const n = Number(body.quotaMb);
+          if (!Number.isInteger(n) || n < 0 || n > MAX_QUOTA_MB) {
+            return res.status(400).json({ error: `Quota must be 0 (unlimited) to ${MAX_QUOTA_MB} MB.` });
+          }
+          patch.quotaMb = n;
+        }
+      }
+
+      if (Object.prototype.hasOwnProperty.call(body, 'canUpload')) {
+        if (typeof body.canUpload !== 'boolean') {
+          return res.status(400).json({ error: 'canUpload must be true or false.' });
+        }
+        patch.canUpload = body.canUpload;
+      }
+
+      if (Object.prototype.hasOwnProperty.call(body, 'isAdmin')) {
+        if (typeof body.isAdmin !== 'boolean') {
+          return res.status(400).json({ error: 'isAdmin must be true or false.' });
+        }
+        if (target.id === req.user.id && body.isAdmin === false) {
+          return res.status(400).json({ error: "You can't remove your own admin access." });
+        }
+        patch.isAdmin = body.isAdmin;
+      }
+
+      const updated = await store.updateUser(target.id, patch);
+      return res.json({ user: adminUserJson(updated, store) });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.post('/api/admin/users/:id/password', requireAuth, requireAdmin, async (req, res, next) => {
+    try {
+      const target = store.findUserById(req.params.id);
+      if (!target) return res.status(404).json({ error: 'User not found.' });
+
+      const password = String(req.body?.password ?? '');
+      if (password.length < 8 || password.length > 200) {
+        return res.status(400).json({ error: 'Password must be 8-200 characters.' });
+      }
+
+      await store.updateUser(target.id, { passwordHash: await hashPassword(password) });
+      return res.status(204).end();
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.delete('/api/admin/users/:id', requireAuth, requireAdmin, async (req, res, next) => {
+    try {
+      const target = store.findUserById(req.params.id);
+      if (!target) return res.status(404).json({ error: 'User not found.' });
+      if (target.id === req.user.id) {
+        return res.status(400).json({ error: "You can't delete your own account." });
+      }
+      await store.deleteUser(target.id);
+      return res.status(204).end();
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  // --- share links ---------------------------------------------------------
+
+  function notFoundPage(res) {
+    return res
+      .status(404)
+      .type('html')
+      .send(
+        '<!doctype html><meta charset="utf-8"><title>Link not found</title>' +
+          '<body style="font-family:system-ui;background:#0b0f16;color:#e7edf7;padding:48px">' +
+          '<h1>Link not found</h1><p>This share link was revoked or never existed.</p>' +
+          '<p><a style="color:#5eead4" href="/">Go to Dropzone Lite</a></p></body>',
+      );
+  }
+
+  function folderPage(res, folder, token) {
+    const owner = store.findUserById(folder.userId);
+    const files = store.listFolderFiles(folder.id);
+    const list = files.length
+      ? files
+          .map((file) => {
+            const dl = `/s/${encodeURIComponent(token)}/file/${encodeURIComponent(file.id)}`;
+            const raw = `${dl}/raw`;
+            const type = inlineType(file);
+            let media = '';
+            if (type?.startsWith('video/')) {
+              media = `<video controls preload="metadata" src="${raw}"></video>`;
+            } else if (type?.startsWith('audio/')) {
+              media = `<audio controls preload="metadata" src="${raw}"></audio>`;
+            } else if (type?.startsWith('image/')) {
+              media = `<img src="${raw}" alt="${escapeHtml(file.name)}" />`;
+            }
+            return (
+              `<li><div class="row"><span class="name">${escapeHtml(file.name)}</span>` +
+              `<span class="meta">${formatBytes(file.size)}</span></div>` +
+              (media ? `<div class="media">${media}</div>` : '') +
+              `<a class="btn" href="${dl}">Download</a></li>`
+            );
+          })
+          .join('')
+      : '<li class="empty">This folder is empty.</li>';
+
+    return res.type('html').send(
+      '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+        `<title>${escapeHtml(folder.name)} — Dropzone Lite</title>` +
+        '<style>' +
+        'body{font-family:"Segoe UI",system-ui,sans-serif;background:#0b0f16;color:#e7edf7;margin:0;padding:32px}' +
+        'main{width:min(760px,100%);margin:0 auto}h1{font-size:1.5rem;margin:0 0 4px}' +
+        '.muted{color:#8b9bb4;margin:0 0 20px}ul{list-style:none;padding:0;display:flex;flex-direction:column;gap:12px}' +
+        'li{background:#141c2b;border:1px solid #243145;border-radius:14px;padding:16px}' +
+        '.row{display:flex;justify-content:space-between;gap:12px;margin-bottom:8px}.name{font-weight:600}' +
+        '.meta{color:#8b9bb4;font-size:.85rem;white-space:nowrap}.empty{text-align:center;color:#8b9bb4}' +
+        '.media{margin:10px 0}video,img,audio{width:100%;max-height:65vh;border-radius:10px;background:#000}' +
+        '.btn{display:inline-block;color:#5eead4;border:1px solid rgba(94,234,212,.35);border-radius:8px;' +
+        'padding:6px 12px;text-decoration:none;font-size:.85rem;font-weight:600}' +
+        '</style><main><h1>' +
+        escapeHtml(folder.name) +
+        '</h1><p class="muted">Shared by ' +
+        escapeHtml(owner ? owner.username : 'unknown') +
+        ' · ' +
+        files.length +
+        ' file(s)</p><ul>' +
+        list +
+        '</ul></main>',
+    );
+  }
+
   // Share links require a signed-in account: anonymous visitors are sent to
   // the app with the token preserved so they can sign in or register first.
   app.get('/s/:token', (req, res, next) => {
-    const file = store.findByShareToken(req.params.token);
-    if (!file) {
-      return res
-        .status(404)
-        .type('html')
-        .send(
-          '<!doctype html><meta charset="utf-8"><title>Link not found</title>' +
-            '<body style="font-family:system-ui;background:#0b0f16;color:#e7edf7;padding:48px">' +
-            '<h1>Link not found</h1><p>This share link was revoked or never existed.</p>' +
-            '<p><a style="color:#5eead4" href="/">Go to Dropzone Lite</a></p></body>',
-        );
+    const token = req.params.token;
+    const file = store.findByShareToken(token);
+    const folder = file ? null : store.findFolderByShareToken(token);
+
+    if (!file && !folder) return notFoundPage(res);
+
+    const user = currentUser(req);
+    if (!user) return res.redirect(302, `/?share=${encodeURIComponent(token)}`);
+
+    if (file) {
+      res.type('application/octet-stream');
+      return res.download(path.join(store.uploadDir, file.id), file.name, (err) => {
+        if (err && !res.headersSent) next(err);
+      });
     }
 
-    const payload = verifySession(req.cookies?.[SESSION_COOKIE], sessionSecret);
-    const user = payload ? store.findUserById(payload.uid) : null;
-    if (!user) {
-      return res.redirect(302, `/?share=${encodeURIComponent(file.shareToken)}`);
+    return folderPage(res, folder, token);
+  });
+
+  app.get('/s/:token/file/:fileId', (req, res, next) => {
+    const folder = store.findFolderByShareToken(req.params.token);
+    if (!folder) return notFoundPage(res);
+
+    const user = currentUser(req);
+    if (!user) return res.redirect(302, `/?share=${encodeURIComponent(req.params.token)}`);
+
+    const file = store.getFile(req.params.fileId);
+    if (!file || file.folderId !== folder.id) {
+      return res.status(404).json({ error: 'File not found.' });
     }
 
     res.type('application/octet-stream');
     return res.download(path.join(store.uploadDir, file.id), file.name, (err) => {
       if (err && !res.headersSent) next(err);
     });
+  });
+
+  app.get('/s/:token/file/:fileId/raw', (req, res) => {
+    const folder = store.findFolderByShareToken(req.params.token);
+    if (!folder) return notFoundPage(res);
+
+    const user = currentUser(req);
+    if (!user) return res.redirect(302, `/?share=${encodeURIComponent(req.params.token)}`);
+
+    const file = store.getFile(req.params.fileId);
+    if (!file || file.folderId !== folder.id) {
+      return res.status(404).json({ error: 'File not found.' });
+    }
+
+    return serveRaw(req, res, file);
   });
 
   // --- errors --------------------------------------------------------------

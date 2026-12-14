@@ -16,8 +16,9 @@ const lines = [
   'NODE_ENV=development',
   `SESSION_SECRET=${secret}`,
   'DATA_DIR=./data',
-  'MAX_FILE_MB=25',
+  'MAX_FILE_MB=1024',
   'QUOTA_MB=500',
+  'ADMIN_USERNAME=admin',
   '',
 ];
 

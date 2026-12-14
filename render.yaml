@@ -18,9 +18,11 @@ services:
       - key: DATA_DIR
         value: ./data
       - key: MAX_FILE_MB
-        value: 25
+        value: 1024
       - key: QUOTA_MB
         value: 500
+      - key: ADMIN_USERNAME
+        value: admin
     # disk:
     #   name: dropzone-data
     #   mountPath: /var/data
