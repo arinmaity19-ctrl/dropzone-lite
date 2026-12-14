@@ -242,3 +242,19 @@ test('share links require sign-in and can be revoked', async () => {
   const dead = await call(`/s/${link.data.token}`, { cookie: stranger.cookie });
   assert.equal(dead.res.status, 404);
 });
+
+test('blocks cross-origin writes but allows same-origin', async () => {
+  const evil = await fetch(`${base}/api/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' },
+    body: JSON.stringify({ username: 'csrf_victim', password: 'password123' }),
+  });
+  assert.equal(evil.status, 403);
+
+  const same = await fetch(`${base}/api/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: base },
+    body: JSON.stringify({ username: 'csrf_same_origin', password: 'password123' }),
+  });
+  assert.equal(same.status, 201);
+});

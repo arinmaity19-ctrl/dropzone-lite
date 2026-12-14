@@ -92,17 +92,37 @@ export async function createApp(options = {}) {
   app.use(express.static(PUBLIC_DIR, { index: 'index.html', maxAge: isProd ? '1h' : 0 }));
 
   // Block cross-origin state-changing requests (basic CSRF guard on top of
-  // SameSite=Lax cookies).
+  // SameSite=Lax cookies). Proxies such as Cloudflare Tunnel may rewrite Host,
+  // so also trust X-Forwarded-Host and PUBLIC_URL.
   app.use((req, res, next) => {
     if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
     const origin = req.headers.origin;
     if (!origin) return next();
+
+    let originHost;
     try {
-      if (new URL(origin).host !== req.headers.host) {
-        return res.status(403).json({ error: 'Cross-origin request blocked.' });
-      }
+      originHost = new URL(origin).host;
     } catch {
       return res.status(403).json({ error: 'Bad Origin header.' });
+    }
+
+    const allowed = new Set();
+    if (req.headers.host) allowed.add(req.headers.host);
+    const forwardedHost = req.headers['x-forwarded-host'];
+    if (forwardedHost) {
+      const first = String(forwardedHost).split(',')[0].trim();
+      if (first) allowed.add(first);
+    }
+    if (process.env.PUBLIC_URL) {
+      try {
+        allowed.add(new URL(process.env.PUBLIC_URL).host);
+      } catch {
+        /* ignore malformed PUBLIC_URL */
+      }
+    }
+
+    if (!allowed.has(originHost)) {
+      return res.status(403).json({ error: 'Cross-origin request blocked.' });
     }
     return next();
   });

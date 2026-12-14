@@ -137,6 +137,20 @@ Caveats: the URL dies when the Codespace stops (idle timeout or shutdown), and G
 is not intended as production hosting. Files live in the Codespace and disappear if it is deleted.
 Re-run `./start.sh` and re-check the public visibility after restarting it.
 
+### GitHub Actions (temporary demo tunnel, manual)
+
+A second workflow, **Public demo tunnel** (`.github/workflows/public-tunnel.yml`), can put the
+app online from a GitHub runner for a limited time:
+
+1. Repo → **Actions** → **Public demo tunnel** → **Run workflow**.
+2. Choose minutes (default 60, max 350) and start it.
+3. When the run reaches its Summary, the public URL is displayed there.
+
+It tries **Tailscale Funnel** first using the `TAILSCALE_AUTH_KEY` repository secret, and falls
+back to a Cloudflare quick tunnel if Funnel isn't enabled for your tailnet. This is a demo, not
+hosting: the job is killed after 6 hours at most, the URL changes on every run, accounts/files
+reset each run, and a private repo consumes your Actions minutes (60 min per default run).
+
 ### Render (permanent)
 
 1. Push this repo to GitHub.
@@ -172,7 +186,7 @@ render.yaml            Render blueprint
 Dockerfile             container image
 start.bat / start.sh   one-command local / Codespaces launcher
 .devcontainer/         Codespaces config (Node 22, port 3000 public)
-.github/workflows/     CI (Node 20 & 22)
+.github/workflows/     CI (Node 20 & 22) + manual public demo tunnel
 ```
 
 ## Security notes
