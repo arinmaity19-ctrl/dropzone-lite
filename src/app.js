@@ -125,7 +125,12 @@ export async function createApp(options = {}) {
     });
   }
 
-  function ownFileJson(file) {
+  function shareBase(req) {
+    const configured = process.env.PUBLIC_URL?.trim().replace(/\/+$/, '');
+    return configured || `${req.protocol}://${req.get('host')}`;
+  }
+
+  function ownFileJson(file, base) {
     return {
       id: file.id,
       name: file.name,
@@ -133,6 +138,7 @@ export async function createApp(options = {}) {
       mime: file.mime,
       createdAt: file.createdAt,
       shareToken: file.shareToken || null,
+      shareUrl: file.shareToken && base ? `${base}/s/${file.shareToken}` : null,
       sharedWith: (file.sharedWith || [])
         .map((uid) => store.findUserById(uid))
         .filter(Boolean)
@@ -211,7 +217,8 @@ export async function createApp(options = {}) {
   // --- files ---------------------------------------------------------------
 
   app.get('/api/files', requireAuth, (req, res) => {
-    const files = store.listFiles(req.user.id).map(ownFileJson);
+    const base = shareBase(req);
+    const files = store.listFiles(req.user.id).map((f) => ownFileJson(f, base));
     const shared = store.listSharedWithMe(req.user.id).map((f) => {
       const owner = store.findUserById(f.userId);
       return {
@@ -310,7 +317,7 @@ export async function createApp(options = {}) {
       }
       return res.json({
         token,
-        url: `${req.protocol}://${req.get('host')}/s/${token}`,
+        url: `${shareBase(req)}/s/${token}`,
       });
     } catch (err) {
       return next(err);
@@ -351,7 +358,7 @@ export async function createApp(options = {}) {
       }
 
       const updated = await store.addSharedUser(file.id, target.id);
-      return res.status(201).json({ sharedWith: ownFileJson(updated).sharedWith });
+      return res.status(201).json({ sharedWith: ownFileJson(updated, shareBase(req)).sharedWith });
     } catch (err) {
       return next(err);
     }

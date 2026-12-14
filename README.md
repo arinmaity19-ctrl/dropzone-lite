@@ -53,6 +53,7 @@ local testing but **not** for production — sessions reset on restart.
 | `MAX_FILE_MB`    | `25`     | Maximum size of one upload                                     |
 | `QUOTA_MB`       | `500`    | Total storage per user                                         |
 | `NODE_ENV`       | —        | Set to `production` behind HTTPS (secure cookies, strict secret) |
+| `PUBLIC_URL`     | derived  | Optional base URL for generated share links, e.g. `https://my-pc.tailnet.ts.net` |
 
 Generate a secret:
 
@@ -93,6 +94,27 @@ cover registration, login, upload, download, deletion, and cross-account isolati
 
 GitHub **Pages** cannot host this app: it only serves static files, and Dropzone Lite needs a
 running Node process for accounts and uploads. Use one of these instead.
+
+### Tailscale (public URL from your own PC)
+
+Good if you want a stable HTTPS address without a cloud host and don't mind your computer staying
+on. Tailscale must be installed and signed in (`tailscale up`).
+
+```powershell
+npm start                                  # leave the server running
+tailscale funnel --bg 3000                 # public HTTPS → localhost:3000
+tailscale funnel status                    # shows your https://<machine>.<tailnet>.ts.net URL
+```
+
+The first `funnel` run may ask you to enable Funnel/HTTPS for the machine in the Tailscale admin
+console — follow the printed link. Then set `PUBLIC_URL` in `.env` to that `https://…ts.net`
+address so generated share links use it, and restart the server.
+
+- `tailscale funnel reset` turns public access off.
+- `tailscale serve --bg 3000` instead exposes the app only to devices on your own tailnet
+  (not the public internet).
+- Caveat: the URL only works while the PC is on and the server is running. Funnel is public, so
+  anyone who learns the address can reach the sign-up page; keep your quota/rate limits in mind.
 
 ### GitHub Codespaces (fastest public URL, temporary)
 

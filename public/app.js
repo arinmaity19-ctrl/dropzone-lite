@@ -383,7 +383,8 @@ function renderShareDialog() {
   $('#linkNone').classList.toggle('hidden', hasLink);
   $('#linkExists').classList.toggle('hidden', !hasLink);
   if (hasLink) {
-    $('#shareLinkInput').value = `${window.location.origin}/s/${file.shareToken}`;
+    $('#shareLinkInput').value =
+      file.shareUrl || `${window.location.origin}/s/${file.shareToken}`;
   }
 
   const list = $('#shareUserList');
