@@ -151,15 +151,21 @@ back to a Cloudflare quick tunnel if Funnel isn't enabled for your tailnet. This
 hosting: the job is killed after 6 hours at most, the URL changes on every run, accounts/files
 reset each run, and a private repo consumes your Actions minutes (60 min per default run).
 
-### Render (permanent)
+### Render (permanent, no PC needed)
 
 1. Push this repo to GitHub.
-2. In Render: **New → Blueprint**, pick the repo. `render.yaml` creates the web service,
-   generates `SESSION_SECRET`, and mounts a 1 GB persistent disk at `/var/data`.
-3. Deploy.
+2. In Render: **New → Blueprint**, pick the repo, click **Apply**.
+   `render.yaml` creates the web service and generates `SESSION_SECRET`.
+3. Wait for the first deploy, then open the `https://….onrender.com` URL.
 
-> Persistent disks require a paid instance type on Render. On the free tier you can remove the
-> `disk` block, but uploaded files will be lost on every deploy/restart.
+The blueprint defaults to the **free** plan:
+
+- The service sleeps after ~15 minutes without visitors; the next visit takes ~30–60 s to wake.
+- The filesystem is ephemeral, so **accounts and uploaded files reset on every deploy/restart**.
+
+To keep data permanently, change `plan: free` to `plan: starter` and uncomment the `disk` block
+in `render.yaml` (1 GB disk at `/var/data`, about $7/month). Render's free plan includes 750
+instance hours per month, plenty for a single always-on service.
 
 ### Docker
 

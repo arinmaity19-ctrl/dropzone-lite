@@ -2,7 +2,11 @@ services:
   - type: web
     name: dropzone-lite
     runtime: node
-    plan: starter
+    # Free tier: sleeps after ~15 min idle (cold start ~30-60s) and the
+    # filesystem is ephemeral, so accounts/files reset on every deploy or
+    # restart. Switch to `plan: starter` and uncomment the disk block below
+    # to keep data permanently.
+    plan: free
     buildCommand: npm ci
     startCommand: npm start
     healthCheckPath: /
@@ -12,12 +16,12 @@ services:
       - key: SESSION_SECRET
         generateValue: true
       - key: DATA_DIR
-        value: /var/data
+        value: ./data
       - key: MAX_FILE_MB
         value: 25
       - key: QUOTA_MB
         value: 500
-    disk:
-      name: dropzone-data
-      mountPath: /var/data
-      sizeGB: 1
+    # disk:
+    #   name: dropzone-data
+    #   mountPath: /var/data
+    #   sizeGB: 1
