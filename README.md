@@ -12,6 +12,8 @@ database to install.
 - Signed, `HttpOnly`, `SameSite=Lax` session cookies (7 days)
 - Drag & drop uploads with progress bar, per-file size limit and per-user storage quota
 - Download and delete your own files; nobody else can see or touch them
+- **Share links** (`/s/<secret>`) that require the recipient to sign in, revocable anytime
+- **Per-account sharing**: send a file to another username; it appears in their “Shared with me” list
 - Rate limiting on login/registration, CSRF origin check, security headers
 - Zero external services: metadata in `data/db.json`, files in `data/uploads/`
 - Dockerfile, Render blueprint, and GitHub Actions CI included
@@ -68,10 +70,15 @@ All endpoints are JSON except the upload/download routes.
 | `POST`   | `/api/auth/login`         | —    | `{ username, password }` → account   |
 | `POST`   | `/api/auth/logout`        | —    | Clears the session cookie            |
 | `GET`    | `/api/me`                 | —    | `{ user }` or `{ user: null }`       |
-| `GET`    | `/api/files`              | ✓    | List files + usage                   |
+| `GET`    | `/api/files`              | ✓    | List your files, files shared with you, and usage |
 | `POST`   | `/api/files`              | ✓    | multipart form field `file`          |
-| `GET`    | `/api/files/:id/download` | ✓    | Download a file you own              |
+| `GET`    | `/api/files/:id/download` | ✓    | Download a file you own or one shared with you |
 | `DELETE` | `/api/files/:id`          | ✓    | Delete a file you own                |
+| `POST`   | `/api/files/:id/share/link` | ✓  | Create/reuse a revocable share link  |
+| `DELETE` | `/api/files/:id/share/link` | ✓  | Revoke the share link                |
+| `POST`   | `/api/files/:id/share`    | ✓    | `{ username }` → share with an account |
+| `DELETE` | `/api/files/:id/share/:userId` | ✓ | Stop sharing with an account      |
+| `GET`    | `/s/:token`               | ✓    | Share link: redirects to sign-in, then downloads |
 
 ## Tests
 
@@ -84,7 +91,31 @@ cover registration, login, upload, download, deletion, and cross-account isolati
 
 ## Deploy
 
-### Render (one click-ish)
+GitHub **Pages** cannot host this app: it only serves static files, and Dropzone Lite needs a
+running Node process for accounts and uploads. Use one of these instead.
+
+### GitHub Codespaces (fastest public URL, temporary)
+
+A `.devcontainer` and `start.sh` are included.
+
+1. Open your repo's Codespace.
+2. In the terminal:
+
+   ```bash
+   chmod +x start.sh && ./start.sh
+   ```
+
+   (The dev container installs dependencies automatically; `start.sh` does it too if needed.)
+3. Open the **Ports** tab next to the terminal, right-click port **3000** →
+   **Port Visibility → Public**.
+4. Copy the forwarded address, which looks like
+   `https://<codespace-name>-3000.app.github.dev`. Anyone can open it.
+
+Caveats: the URL dies when the Codespace stops (idle timeout or shutdown), and GitHub Codespaces
+is not intended as production hosting. Files live in the Codespace and disappear if it is deleted.
+Re-run `./start.sh` and re-check the public visibility after restarting it.
+
+### Render (permanent)
 
 1. Push this repo to GitHub.
 2. In Render: **New → Blueprint**, pick the repo. `render.yaml` creates the web service,
@@ -110,13 +141,15 @@ Set `NODE_ENV=production`, a strong `SESSION_SECRET`, and a persistent `DATA_DIR
 
 ```
 server.js              entry point
-src/app.js             Express app, routes, auth middleware
+src/app.js             Express app, routes, auth and sharing middleware
 src/auth.js            scrypt hashing + signed session tokens
-src/store.js           JSON persistence for users/files
+src/store.js           JSON persistence for users/files/shares
 public/                static frontend (HTML/CSS/JS, no build step)
-test/app.test.js       node:test integration tests
+test/app.test.js       node:test integration tests (8)
 render.yaml            Render blueprint
 Dockerfile             container image
+start.bat / start.sh   one-command local / Codespaces launcher
+.devcontainer/         Codespaces config (Node 22, port 3000 public)
 .github/workflows/     CI (Node 20 & 22)
 ```
 

@@ -4,8 +4,11 @@ const state = {
   mode: 'login',
   user: null,
   files: [],
+  shared: [],
   usage: { used: 0, quota: 1 },
   maxMb: 25,
+  pendingShare: null,
+  shareFile: null,
 };
 
 // --- helpers ---------------------------------------------------------------
@@ -99,15 +102,23 @@ function setMode(mode) {
 function setUser(user) {
   state.user = user;
   if (user) {
-    state.user = user;
     $('#userName').textContent = user.username;
     showView(true);
     loadFiles();
+    if (state.pendingShare) triggerShareDownload();
   } else {
     showView(false);
     state.files = [];
+    state.shared = [];
     setMode('login');
   }
+}
+
+function triggerShareDownload() {
+  const token = state.pendingShare;
+  state.pendingShare = null;
+  window.history.replaceState({}, '', '/');
+  window.location.href = `/s/${encodeURIComponent(token)}`;
 }
 
 async function submitAuth(event) {
@@ -182,6 +193,12 @@ function renderFiles() {
     const actionsTd = document.createElement('td');
     actionsTd.className = 'actions';
 
+    const shareBtn = document.createElement('button');
+    shareBtn.className = 'btn ghost';
+    shareBtn.type = 'button';
+    shareBtn.textContent = 'Share';
+    shareBtn.addEventListener('click', () => openShare(file));
+
     const dl = document.createElement('a');
     dl.className = 'download';
     dl.href = `/api/files/${encodeURIComponent(file.id)}/download`;
@@ -193,8 +210,53 @@ function renderFiles() {
     del.textContent = 'Delete';
     del.addEventListener('click', () => deleteFile(file));
 
-    actionsTd.append(dl, del);
+    actionsTd.append(shareBtn, dl, del);
     tr.append(nameTd, sizeTd, dateTd, actionsTd);
+    tbody.append(tr);
+  }
+}
+
+function renderShared() {
+  const card = $('#sharedCard');
+  const tbody = $('#sharedRows');
+  tbody.replaceChildren();
+
+  const hasShared = state.shared.length > 0;
+  card.classList.toggle('hidden', !hasShared);
+  if (!hasShared) return;
+
+  for (const file of state.shared) {
+    const tr = document.createElement('tr');
+
+    const nameTd = document.createElement('td');
+    const nameWrap = document.createElement('div');
+    nameWrap.className = 'file-name';
+    const icon = document.createElement('span');
+    icon.className = 'file-icon';
+    icon.textContent = iconFor(file.name);
+    const label = document.createElement('span');
+    label.textContent = file.name;
+    label.title = file.name;
+    nameWrap.append(icon, label);
+    nameTd.append(nameWrap);
+
+    const ownerTd = document.createElement('td');
+    ownerTd.className = 'owner';
+    ownerTd.textContent = file.owner;
+
+    const sizeTd = document.createElement('td');
+    sizeTd.className = 'num';
+    sizeTd.textContent = formatBytes(file.size);
+
+    const actionsTd = document.createElement('td');
+    actionsTd.className = 'actions';
+    const dl = document.createElement('a');
+    dl.className = 'download';
+    dl.href = `/api/files/${encodeURIComponent(file.id)}/download`;
+    dl.textContent = 'Download';
+    actionsTd.append(dl);
+
+    tr.append(nameTd, ownerTd, sizeTd, actionsTd);
     tbody.append(tr);
   }
 }
@@ -209,9 +271,12 @@ async function loadFiles() {
   try {
     const data = await api('/api/files');
     state.files = data.files;
+    state.shared = data.shared || [];
     state.usage = data.usage;
     renderFiles();
+    renderShared();
     renderUsage();
+    if ($('#shareDialog').open) renderShareDialog();
   } catch (err) {
     if (err.status === 401) setUser(null);
     else showError($('#uploadError'), err.message);
@@ -291,6 +356,140 @@ function uploadFile(file) {
   xhr.send(form);
 }
 
+// --- sharing ---------------------------------------------------------------
+
+function currentShareFile() {
+  return state.files.find((f) => f.id === state.shareFile?.id) || state.shareFile;
+}
+
+function openShare(file) {
+  state.shareFile = file;
+  $('#shareFileName').textContent = file.name;
+  $('#shareUsername').value = '';
+  showError($('#shareError'), '');
+  renderShareDialog();
+
+  const dialog = $('#shareDialog');
+  if (typeof dialog.showModal === 'function') dialog.showModal();
+  else dialog.setAttribute('open', '');
+}
+
+function renderShareDialog() {
+  const file = currentShareFile();
+  if (!file) return;
+  state.shareFile = file;
+
+  const hasLink = Boolean(file.shareToken);
+  $('#linkNone').classList.toggle('hidden', hasLink);
+  $('#linkExists').classList.toggle('hidden', !hasLink);
+  if (hasLink) {
+    $('#shareLinkInput').value = `${window.location.origin}/s/${file.shareToken}`;
+  }
+
+  const list = $('#shareUserList');
+  list.replaceChildren();
+
+  const people = file.sharedWith || [];
+  if (people.length === 0) {
+    const li = document.createElement('li');
+    li.className = 'muted small';
+    li.textContent = 'Not shared with any account yet.';
+    list.append(li);
+    return;
+  }
+
+  for (const person of people) {
+    const li = document.createElement('li');
+    const who = document.createElement('span');
+    who.className = 'who';
+    who.textContent = person.username;
+
+    const remove = document.createElement('button');
+    remove.className = 'btn danger small';
+    remove.type = 'button';
+    remove.textContent = 'Remove';
+    remove.addEventListener('click', () => unshareUser(person));
+
+    li.append(who, remove);
+    list.append(li);
+  }
+}
+
+async function createShareLink() {
+  try {
+    const data = await api(`/api/files/${encodeURIComponent(state.shareFile.id)}/share/link`, {
+      method: 'POST',
+    });
+    state.shareFile.shareToken = data.token;
+    await loadFiles();
+    renderShareDialog();
+  } catch (err) {
+    showError($('#shareError'), err.message);
+  }
+}
+
+async function revokeShareLink() {
+  if (!window.confirm('Revoke this link? Anyone who already has it will lose access.')) return;
+  try {
+    await api(`/api/files/${encodeURIComponent(state.shareFile.id)}/share/link`, { method: 'DELETE' });
+    state.shareFile.shareToken = null;
+    $('#shareLinkInput').value = '';
+    await loadFiles();
+    renderShareDialog();
+  } catch (err) {
+    showError($('#shareError'), err.message);
+  }
+}
+
+async function copyShareLink() {
+  const input = $('#shareLinkInput');
+  const button = $('#copyLinkBtn');
+  try {
+    await navigator.clipboard.writeText(input.value);
+  } catch {
+    input.select();
+    document.execCommand('copy');
+  }
+  button.textContent = 'Copied!';
+  setTimeout(() => {
+    button.textContent = 'Copy';
+  }, 1400);
+}
+
+async function shareWithUser(event) {
+  event.preventDefault();
+  const username = $('#shareUsername').value.trim();
+  if (!username) return;
+
+  showError($('#shareError'), '');
+  try {
+    const data = await api(`/api/files/${encodeURIComponent(state.shareFile.id)}/share`, {
+      method: 'POST',
+      body: { username },
+    });
+    $('#shareUsername').value = '';
+    state.shareFile.sharedWith = data.sharedWith;
+    renderShareDialog();
+    loadFiles();
+  } catch (err) {
+    showError($('#shareError'), err.message);
+  }
+}
+
+async function unshareUser(person) {
+  try {
+    await api(
+      `/api/files/${encodeURIComponent(state.shareFile.id)}/share/${encodeURIComponent(person.id)}`,
+      { method: 'DELETE' },
+    );
+    state.shareFile.sharedWith = (state.shareFile.sharedWith || []).filter((p) => p.id !== person.id);
+    renderShareDialog();
+    loadFiles();
+  } catch (err) {
+    showError($('#shareError'), err.message);
+  }
+}
+
 // --- wiring ----------------------------------------------------------------
 
 function wire() {
@@ -299,6 +498,17 @@ function wire() {
   $('#authForm').addEventListener('submit', submitAuth);
   $('#logoutBtn').addEventListener('click', logout);
   $('#refreshBtn').addEventListener('click', loadFiles);
+
+  $('#shareClose').addEventListener('click', () => $('#shareDialog').close());
+  $('#createLinkBtn').addEventListener('click', createShareLink);
+  $('#revokeLinkBtn').addEventListener('click', revokeShareLink);
+  $('#copyLinkBtn').addEventListener('click', copyShareLink);
+  $('#shareUserForm').addEventListener('submit', shareWithUser);
+
+  const shareDialog = $('#shareDialog');
+  shareDialog.addEventListener('click', (event) => {
+    if (event.target === shareDialog) shareDialog.close();
+  });
 
   const zone = $('#dropzone');
   const input = $('#fileInput');
@@ -341,6 +551,14 @@ function wire() {
 async function init() {
   wire();
   setMode('login');
+
+  state.pendingShare = new URLSearchParams(window.location.search).get('share');
+  if (state.pendingShare) {
+    const notice = $('#shareNotice');
+    notice.textContent = 'Sign in or create an account to download the shared file.';
+    notice.classList.remove('hidden');
+  }
+
   try {
     const me = await api('/api/me');
     setUser(me.user);

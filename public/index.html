@@ -31,6 +31,8 @@
           <h1>Your files,<br /><span class="accent">not the world's.</span></h1>
           <p class="muted">Create an account, upload, download. Accounts keep files private.</p>
 
+          <p id="shareNotice" class="notice hidden" role="status"></p>
+
           <div class="tabs" role="tablist">
             <button class="tab active" id="tabLogin" role="tab" type="button">Sign in</button>
             <button class="tab" id="tabRegister" role="tab" type="button">Create account</button>
@@ -117,8 +119,61 @@
             </table>
           </div>
         </div>
+
+        <div id="sharedCard" class="card hidden">
+          <div class="card-head">
+            <div>
+              <h2>Shared with me</h2>
+              <p class="muted small">Files other people shared to your account. Download only.</p>
+            </div>
+          </div>
+          <table class="files">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Owner</th>
+                <th class="num">Size</th>
+                <th class="actions"></th>
+              </tr>
+            </thead>
+            <tbody id="sharedRows"></tbody>
+          </table>
+        </div>
       </section>
     </main>
+
+    <dialog id="shareDialog" class="dialog">
+      <div class="dialog-head">
+        <h2>Share file</h2>
+        <button id="shareClose" class="btn ghost small" type="button">Close</button>
+      </div>
+      <p id="shareFileName" class="muted small"></p>
+
+      <section>
+        <h3>Share link</h3>
+        <p class="muted tiny">Anyone with this link can download after signing in or creating an account.</p>
+        <div id="linkNone">
+          <button id="createLinkBtn" class="btn primary small" type="button">Create link</button>
+        </div>
+        <div id="linkExists" class="hidden">
+          <div class="copy-row">
+            <input id="shareLinkInput" type="text" readonly />
+            <button id="copyLinkBtn" class="btn ghost small" type="button">Copy</button>
+          </div>
+          <button id="revokeLinkBtn" class="btn danger small" type="button">Revoke link</button>
+        </div>
+      </section>
+
+      <section>
+        <h3>Share with an account</h3>
+        <form id="shareUserForm" class="inline-form">
+          <input id="shareUsername" type="text" placeholder="their username" autocomplete="off" />
+          <button class="btn primary small" type="submit">Share</button>
+        </form>
+        <p id="shareError" class="error hidden" role="alert"></p>
+        <ul id="shareUserList" class="share-list"></ul>
+      </section>
+    </dialog>
 
     <footer class="footer">
       <span>Dropzone Lite</span>

@@ -125,6 +125,25 @@ export async function createApp(options = {}) {
     });
   }
 
+  function ownFileJson(file) {
+    return {
+      id: file.id,
+      name: file.name,
+      size: file.size,
+      mime: file.mime,
+      createdAt: file.createdAt,
+      shareToken: file.shareToken || null,
+      sharedWith: (file.sharedWith || [])
+        .map((uid) => store.findUserById(uid))
+        .filter(Boolean)
+        .map((u) => ({ id: u.id, username: u.username })),
+    };
+  }
+
+  function canAccessFile(file, userId) {
+    return file.userId === userId || (file.sharedWith || []).includes(userId);
+  }
+
   const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 30 });
 
   // --- auth ----------------------------------------------------------------
@@ -192,15 +211,21 @@ export async function createApp(options = {}) {
   // --- files ---------------------------------------------------------------
 
   app.get('/api/files', requireAuth, (req, res) => {
-    const files = store.listFiles(req.user.id).map((f) => ({
-      id: f.id,
-      name: f.name,
-      size: f.size,
-      mime: f.mime,
-      createdAt: f.createdAt,
-    }));
+    const files = store.listFiles(req.user.id).map(ownFileJson);
+    const shared = store.listSharedWithMe(req.user.id).map((f) => {
+      const owner = store.findUserById(f.userId);
+      return {
+        id: f.id,
+        name: f.name,
+        size: f.size,
+        mime: f.mime,
+        createdAt: f.createdAt,
+        owner: owner ? owner.username : 'unknown',
+      };
+    });
     res.json({
       files,
+      shared,
       usage: { used: store.usedBytes(req.user.id), quota: quotaBytes },
     });
   });
@@ -247,7 +272,7 @@ export async function createApp(options = {}) {
 
   app.get('/api/files/:id/download', requireAuth, (req, res, next) => {
     const file = store.getFile(req.params.id);
-    if (!file || file.userId !== req.user.id) {
+    if (!file || !canAccessFile(file, req.user.id)) {
       return res.status(404).json({ error: 'File not found.' });
     }
 
@@ -268,6 +293,109 @@ export async function createApp(options = {}) {
     } catch (err) {
       return next(err);
     }
+  });
+
+  // --- sharing -------------------------------------------------------------
+
+  app.post('/api/files/:id/share/link', requireAuth, async (req, res, next) => {
+    try {
+      const file = store.getFile(req.params.id);
+      if (!file || file.userId !== req.user.id) {
+        return res.status(404).json({ error: 'File not found.' });
+      }
+      let token = file.shareToken;
+      if (!token) {
+        token = crypto.randomBytes(24).toString('base64url');
+        await store.setShareToken(file.id, token);
+      }
+      return res.json({
+        token,
+        url: `${req.protocol}://${req.get('host')}/s/${token}`,
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.delete('/api/files/:id/share/link', requireAuth, async (req, res, next) => {
+    try {
+      const file = store.getFile(req.params.id);
+      if (!file || file.userId !== req.user.id) {
+        return res.status(404).json({ error: 'File not found.' });
+      }
+      await store.setShareToken(file.id, null);
+      return res.status(204).end();
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.post('/api/files/:id/share', requireAuth, async (req, res, next) => {
+    try {
+      const file = store.getFile(req.params.id);
+      if (!file || file.userId !== req.user.id) {
+        return res.status(404).json({ error: 'File not found.' });
+      }
+
+      const username = String(req.body?.username ?? '').trim();
+      if (!username) {
+        return res.status(400).json({ error: 'Enter a username.' });
+      }
+
+      const target = store.findUserByUsername(username);
+      if (!target) {
+        return res.status(404).json({ error: 'No account with that username.' });
+      }
+      if (target.id === req.user.id) {
+        return res.status(400).json({ error: 'You already own this file.' });
+      }
+
+      const updated = await store.addSharedUser(file.id, target.id);
+      return res.status(201).json({ sharedWith: ownFileJson(updated).sharedWith });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.delete('/api/files/:id/share/:userId', requireAuth, async (req, res, next) => {
+    try {
+      const file = store.getFile(req.params.id);
+      if (!file || file.userId !== req.user.id) {
+        return res.status(404).json({ error: 'File not found.' });
+      }
+      await store.removeSharedUser(file.id, req.params.userId);
+      return res.status(204).end();
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  // Share links require a signed-in account: anonymous visitors are sent to
+  // the app with the token preserved so they can sign in or register first.
+  app.get('/s/:token', (req, res, next) => {
+    const file = store.findByShareToken(req.params.token);
+    if (!file) {
+      return res
+        .status(404)
+        .type('html')
+        .send(
+          '<!doctype html><meta charset="utf-8"><title>Link not found</title>' +
+            '<body style="font-family:system-ui;background:#0b0f16;color:#e7edf7;padding:48px">' +
+            '<h1>Link not found</h1><p>This share link was revoked or never existed.</p>' +
+            '<p><a style="color:#5eead4" href="/">Go to Dropzone Lite</a></p></body>',
+        );
+    }
+
+    const payload = verifySession(req.cookies?.[SESSION_COOKIE], sessionSecret);
+    const user = payload ? store.findUserById(payload.uid) : null;
+    if (!user) {
+      return res.redirect(302, `/?share=${encodeURIComponent(file.shareToken)}`);
+    }
+
+    res.type('application/octet-stream');
+    return res.download(path.join(store.uploadDir, file.id), file.name, (err) => {
+      if (err && !res.headersSent) next(err);
+    });
   });
 
   // --- errors --------------------------------------------------------------

@@ -167,3 +167,78 @@ test('api requires authentication', async () => {
   const upload = await call('/api/files', { method: 'POST' });
   assert.equal(upload.res.status, 401);
 });
+
+test('shares a file with another account, download only', async () => {
+  const owner = await register('sharon');
+  const friend = await register('victor');
+
+  const form = new FormData();
+  form.append('file', new Blob(['shared payload']), 'notes.txt');
+  const uploaded = await call('/api/files', { method: 'POST', cookie: owner.cookie, form });
+  const fileId = uploaded.data.file.id;
+
+  const notYet = await call(`/api/files/${fileId}/download`, { cookie: friend.cookie });
+  assert.equal(notYet.res.status, 404);
+
+  const shared = await call(`/api/files/${fileId}/share`, {
+    method: 'POST',
+    cookie: owner.cookie,
+    body: { username: 'victor' },
+  });
+  assert.equal(shared.res.status, 201, JSON.stringify(shared.data));
+  assert.equal(shared.data.sharedWith[0].username, 'victor');
+  assert.ok(shared.data.sharedWith[0].id);
+
+  const friendList = await call('/api/files', { cookie: friend.cookie });
+  assert.equal(friendList.data.shared.length, 1);
+  assert.equal(friendList.data.shared[0].owner, 'sharon');
+  assert.equal(friendList.data.files.length, 0);
+
+  const download = await call(`/api/files/${fileId}/download`, { cookie: friend.cookie });
+  assert.equal(download.res.status, 200);
+  assert.equal(download.data, 'shared payload');
+
+  const deleteAttempt = await call(`/api/files/${fileId}`, { method: 'DELETE', cookie: friend.cookie });
+  assert.equal(deleteAttempt.res.status, 404);
+
+  const removed = await call(`/api/files/${fileId}/share/${shared.data.sharedWith[0].id}`, {
+    method: 'DELETE',
+    cookie: owner.cookie,
+  });
+  assert.equal(removed.res.status, 204);
+
+  const afterRemove = await call(`/api/files/${fileId}/download`, { cookie: friend.cookie });
+  assert.equal(afterRemove.res.status, 404);
+});
+
+test('share links require sign-in and can be revoked', async () => {
+  const owner = await register('wendy');
+  const stranger = await register('xavier');
+
+  const form = new FormData();
+  form.append('file', new Blob(['link payload']), 'link.txt');
+  const uploaded = await call('/api/files', { method: 'POST', cookie: owner.cookie, form });
+  const fileId = uploaded.data.file.id;
+
+  const link = await call(`/api/files/${fileId}/share/link`, { method: 'POST', cookie: owner.cookie });
+  assert.equal(link.res.status, 200);
+  assert.ok(link.data.token);
+  assert.match(link.data.url, /\/s\/[A-Za-z0-9_-]+$/);
+
+  const anon = await fetch(`${base}/s/${link.data.token}`, { redirect: 'manual' });
+  assert.equal(anon.status, 302);
+  assert.match(anon.headers.get('location'), /^\/\?share=/);
+
+  const signedIn = await call(`/s/${link.data.token}`, { cookie: stranger.cookie });
+  assert.equal(signedIn.res.status, 200);
+  assert.equal(signedIn.data, 'link payload');
+
+  const thief = await call(`/api/files/${fileId}/share/link`, { method: 'POST', cookie: stranger.cookie });
+  assert.equal(thief.res.status, 404);
+
+  const revoked = await call(`/api/files/${fileId}/share/link`, { method: 'DELETE', cookie: owner.cookie });
+  assert.equal(revoked.res.status, 204);
+
+  const dead = await call(`/s/${link.data.token}`, { cookie: stranger.cookie });
+  assert.equal(dead.res.status, 404);
+});

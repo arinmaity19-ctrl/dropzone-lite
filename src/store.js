@@ -72,6 +72,16 @@ export class Store {
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
+  listSharedWithMe(userId) {
+    return this.db.files
+      .filter((f) => (f.sharedWith || []).includes(userId))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  findByShareToken(token) {
+    return this.db.files.find((f) => f.shareToken && f.shareToken === token) || null;
+  }
+
   getFile(id) {
     return this.db.files.find((f) => f.id === id) || null;
   }
@@ -90,8 +100,34 @@ export class Store {
       size,
       mime: mime || 'application/octet-stream',
       createdAt: new Date().toISOString(),
+      shareToken: null,
+      sharedWith: [],
     };
     this.db.files.push(file);
+    await this.save();
+    return file;
+  }
+
+  async setShareToken(id, token) {
+    const file = this.getFile(id);
+    if (!file) return null;
+    file.shareToken = token;
+    await this.save();
+    return file;
+  }
+
+  async addSharedUser(id, userId) {
+    const file = this.getFile(id);
+    if (!file) return null;
+    file.sharedWith = [...new Set([...(file.sharedWith || []), userId])];
+    await this.save();
+    return file;
+  }
+
+  async removeSharedUser(id, userId) {
+    const file = this.getFile(id);
+    if (!file) return null;
+    file.sharedWith = (file.sharedWith || []).filter((uid) => uid !== userId);
     await this.save();
     return file;
   }
