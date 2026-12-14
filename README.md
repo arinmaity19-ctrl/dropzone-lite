@@ -116,6 +116,23 @@ address so generated share links use it, and restart the server.
 - Caveat: the URL only works while the PC is on and the server is running. Funnel is public, so
   anyone who learns the address can reach the sign-up page; keep your quota/rate limits in mind.
 
+### CodeSandbox (temporary, browser-based)
+
+`.codesandbox/tasks.json` is included, so the devbox installs dependencies, creates a `.env` with
+a random session secret, and starts the server automatically.
+
+1. Go to [codesandbox.io/dashboard](https://codesandbox.io/dashboard) → **New** →
+   **Import from GitHub** (or **New Devbox → Import**).
+2. Grant the CodeSandbox GitHub app access to `dropzone-lite`, then pick the repo.
+3. Wait for setup; the **Dropzone Lite** task starts on port **3000**.
+4. In the preview panel (or **Ports** tab), open port `3000` and set its visibility to
+   **Public**. Copy the `https://<id>-3000.csb.app` URL and share it.
+
+Caveats: free VMs hibernate after ~5 minutes of inactivity (the next visit wakes them in a few
+seconds) and draw from a ~40 hour/month credit pool; when credits run out the workspace freezes
+until the next cycle. The filesystem survives hibernation but not deleting the sandbox. Not
+intended as production hosting.
+
 ### GitHub Codespaces (fastest public URL, temporary)
 
 A `.devcontainer` and `start.sh` are included.

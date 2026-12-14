@@ -92,10 +92,16 @@ export async function createApp(options = {}) {
   app.use(express.static(PUBLIC_DIR, { index: 'index.html', maxAge: isProd ? '1h' : 0 }));
 
   // Block cross-origin state-changing requests (basic CSRF guard on top of
-  // SameSite=Lax cookies). Proxies such as Cloudflare Tunnel may rewrite Host,
-  // so also trust X-Forwarded-Host and PUBLIC_URL.
+  // SameSite=Lax cookies). Proxies such as Cloudflare Tunnel or CodeSandbox may
+  // rewrite Host, so also trust X-Forwarded-Host, PUBLIC_URL, and the browser's
+  // own same-origin signal.
   app.use((req, res, next) => {
     if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
+
+    // Sec-Fetch-Site is set by the browser and cannot be forged by page
+    // scripts, so a same-origin request is safe even if a proxy rewrote Host.
+    if (req.headers['sec-fetch-site'] === 'same-origin') return next();
+
     const origin = req.headers.origin;
     if (!origin) return next();
 
