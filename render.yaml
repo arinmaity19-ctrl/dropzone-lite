@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: dropzone-lite
+    runtime: node
+    plan: starter
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: DATA_DIR
+        value: /var/data
+      - key: MAX_FILE_MB
+        value: 25
+      - key: QUOTA_MB
+        value: 500
+    disk:
+      name: dropzone-data
+      mountPath: /var/data
+      sizeGB: 1

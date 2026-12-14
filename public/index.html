@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Dropzone Lite — private file sharing</title>
+    <link rel="stylesheet" href="/style.css" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%93%A6%3C/text%3E%3C/svg%3E"
+    />
+  </head>
+  <body>
+    <div class="glow" aria-hidden="true"></div>
+
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark">⇪</span>
+        <span>Dropzone<span class="accent">Lite</span></span>
+      </div>
+      <div id="userBar" class="user-bar hidden">
+        <span id="userName" class="chip"></span>
+        <button id="logoutBtn" class="btn ghost small" type="button">Sign out</button>
+      </div>
+    </header>
+
+    <main>
+      <!-- Auth -->
+      <section id="authView" class="view">
+        <div class="card auth-card">
+          <h1>Your files,<br /><span class="accent">not the world's.</span></h1>
+          <p class="muted">Create an account, upload, download. Accounts keep files private.</p>
+
+          <div class="tabs" role="tablist">
+            <button class="tab active" id="tabLogin" role="tab" type="button">Sign in</button>
+            <button class="tab" id="tabRegister" role="tab" type="button">Create account</button>
+          </div>
+
+          <form id="authForm" autocomplete="on" novalidate>
+            <label for="username">Username</label>
+            <input
+              id="username"
+              name="username"
+              type="text"
+              autocomplete="username"
+              placeholder="e.g. alex"
+              minlength="3"
+              maxlength="32"
+              required
+            />
+
+            <label for="password">Password</label>
+            <input
+              id="password"
+              name="password"
+              type="password"
+              autocomplete="current-password"
+              placeholder="At least 8 characters"
+              minlength="8"
+              required
+            />
+
+            <p id="authError" class="error hidden" role="alert"></p>
+
+            <button id="authSubmit" class="btn primary full" type="submit">Sign in</button>
+          </form>
+
+          <p class="tiny muted">
+            Passwords are hashed with scrypt. Uploads are stored per account and never listed publicly.
+          </p>
+        </div>
+      </section>
+
+      <!-- App -->
+      <section id="appView" class="view hidden">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Upload a file</h2>
+              <p class="muted small">Drag &amp; drop or pick a file. Max <span id="maxMb">25</span> MB each.</p>
+            </div>
+            <span id="quotaLabel" class="chip"></span>
+          </div>
+
+          <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Upload a file">
+            <input id="fileInput" type="file" hidden />
+            <span class="drop-icon">⇧</span>
+            <strong>Drop a file here</strong>
+            <span class="muted small">or click to browse</span>
+          </div>
+
+          <div id="progressWrap" class="progress hidden">
+            <div class="progress-track"><div id="progressBar" class="progress-bar"></div></div>
+            <span id="progressText" class="tiny muted"></span>
+          </div>
+
+          <p id="uploadError" class="error hidden" role="alert"></p>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Your files</h2>
+            <button id="refreshBtn" class="btn ghost small" type="button">Refresh</button>
+          </div>
+          <div id="fileListWrap">
+            <p id="emptyState" class="muted empty hidden">No files yet — upload your first one above.</p>
+            <table id="fileTable" class="files hidden">
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th class="num">Size</th>
+                  <th class="num">Uploaded</th>
+                  <th class="actions"></th>
+                </tr>
+              </thead>
+              <tbody id="fileRows"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>Dropzone Lite</span>
+      <span class="dot">•</span>
+      <span>Node + Express</span>
+    </footer>
+
+    <script src="/app.js" type="module"></script>
+  </body>
+</html>
