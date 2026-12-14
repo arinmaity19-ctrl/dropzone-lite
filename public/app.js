@@ -17,6 +17,8 @@ const state = {
   admin: { users: [], defaults: { quotaMb: 500, maxFileMb: 1024 } },
 };
 
+const MAX_FILE_SETTING_MB = 1_000_000_000;
+
 // --- helpers ---------------------------------------------------------------
 
 const OFFLINE_MESSAGE =
@@ -219,7 +221,7 @@ function renderFolders() {
   for (const folder of state.folders) {
     const btn = el('button', 'folder-chip', `📁 ${folder.name} (${folder.fileCount})`);
     btn.type = 'button';
-    btn.title = `${folder.name} — ${formatBytes(folder.size)}`;
+    btn.title = `${folder.name} — ${formatBytes(folder.size)} · ${folder.sharedWithCount} shared${folder.sharedWithCount === 1 ? ' user' : ' users'}`;
     btn.classList.toggle('active', state.folderFilter === folder.id);
     btn.addEventListener('click', () => selectFolder(folder.id));
     wrap.append(btn);
@@ -357,6 +359,9 @@ function renderFiles() {
       if (folder) nameWrap.append(el('span', 'folder-tag', folder.name));
     }
     nameTd.append(nameWrap);
+    if (file.sharedWithCount > 0) {
+      nameWrap.append(el('span', 'shared-badge', `${file.sharedWithCount} shared`));
+    }
 
     const sizeTd = el('td', 'num', formatBytes(file.size));
     const dateTd = el('td', 'num', formatDate(file.createdAt));
@@ -839,8 +844,15 @@ async function unshareUser(person) {
 async function loadAdmin() {
   if (!state.user?.isAdmin) return;
   try {
-    const data = await api('/api/admin/users');
-    state.admin = { users: data.users, defaults: data.defaults };
+    const [usersData, settingsData] = await Promise.all([
+      api('/api/admin/users'),
+      api('/api/admin/settings'),
+    ]);
+    state.admin = {
+      users: usersData.users,
+      defaults: usersData.defaults,
+      settings: settingsData,
+    };
     renderAdmin();
   } catch (err) {
     showError($('#adminError'), err.message);
@@ -849,8 +861,32 @@ async function loadAdmin() {
 
 function renderAdmin() {
   $('#adminCard').classList.remove('hidden');
-  $('#adminDefaultQuota').textContent = state.admin.defaults.quotaMb;
-  $('#adminMaxFile').textContent = state.admin.defaults.maxFileMb;
+  const settings = state.admin.settings || {};
+  $('#adminDefaultQuota').textContent = settings.defaultQuotaMb ?? state.admin.defaults.quotaMb;
+  $('#adminMaxFile').textContent = settings.maxFileMb ?? state.admin.defaults.maxFileMb;
+
+  const settingsWrap = document.createElement('div');
+  settingsWrap.className = 'admin-settings';
+  settingsWrap.innerHTML = `
+    <h3 style="margin:0 0 10px;font-size:0.9rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted)">Global settings</h3>
+    <div class="inline-form settings-form">
+      <label style="margin:0 8px 0 0;font-size:0.82rem;color:var(--muted)">Max file size (MB):</label>
+      <input type="number" id="adminMaxFileSizeInput" min="1" max="${MAX_FILE_SETTING_MB}" value="${settings.maxFileMb ?? state.admin.defaults.maxFileMb}" class="settings-input" style="width:120px" />
+      <label style="margin:0 8px 0 0;font-size:0.82rem;color:var(--muted)">Default quota (MB):</label>
+      <input type="number" id="adminDefaultQuotaInput" min="0" max="1000000" value="${settings.defaultQuotaMb === null ? '' : settings.defaultQuotaMb ?? state.admin.defaults.quotaMb}" class="settings-input" placeholder="server default" title="0 = unlimited, empty = server default" />
+      <button id="adminSaveSettingsBtn" class="btn primary">Save settings</button>
+    </div>
+    <p id="adminSettingsError" class="error hidden" style="margin-top:8px;font-size:0.85rem"></p>
+  `;
+
+  // Insert settings section before the admin table.
+  const adminCard = $('#adminCard');
+  const existingSettings = adminCard.querySelector('.admin-settings');
+  if (existingSettings) existingSettings.remove();
+  const adminWrap = adminCard.querySelector('.admin-wrap');
+  adminWrap.parentNode.insertBefore(settingsWrap, adminWrap);
+
+  document.getElementById('adminSaveSettingsBtn').addEventListener('click', saveAdminSettings);
 
   const tbody = $('#adminRows');
   tbody.replaceChildren();
@@ -938,6 +974,45 @@ async function saveAdminUser(user, quotaInput, uploadBox, adminBox) {
     await loadAdmin();
   } catch (err) {
     showError($('#adminError'), err.message);
+  }
+}
+
+async function saveAdminSettings() {
+  const maxFileInput = document.getElementById('adminMaxFileSizeInput');
+  const quotaInput = document.getElementById('adminDefaultQuotaInput');
+  const errorEl = document.getElementById('adminSettingsError');
+  errorEl.classList.add('hidden');
+  errorEl.textContent = '';
+
+  const maxFileMb = Number(maxFileInput.value);
+  if (!Number.isInteger(maxFileMb) || maxFileMb < 1 || maxFileMb > MAX_FILE_SETTING_MB) {
+    errorEl.textContent = `Max file size must be 1 to ${MAX_FILE_SETTING_MB} MB.`;
+    errorEl.classList.remove('hidden');
+    return;
+  }
+
+  const quotaRaw = quotaInput.value.trim();
+  let defaultQuotaMb = null;
+  if (quotaRaw !== '') {
+    const n = Number(quotaRaw);
+    if (!Number.isInteger(n) || n < 0 || n > MAX_QUOTA_MB) {
+      errorEl.textContent = `Default quota must be 0 (unlimited) to ${MAX_QUOTA_MB} MB, or empty for server default.`;
+      errorEl.classList.remove('hidden');
+      return;
+    }
+    defaultQuotaMb = n;
+  }
+
+  try {
+    const data = await api('/api/admin/settings', {
+      method: 'PATCH',
+      body: { maxFileMb, defaultQuotaMb },
+    });
+    state.admin.settings = data;
+    renderAdmin();
+  } catch (err) {
+    errorEl.textContent = err.message;
+    errorEl.classList.remove('hidden');
   }
 }
 

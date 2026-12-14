@@ -4,7 +4,10 @@ import { promisify } from 'node:util';
 const scrypt = promisify(crypto.scrypt);
 
 export const SESSION_COOKIE = 'sid';
-export const SESSION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+// Stay signed in for 30 days. The cookie is renewed automatically while the
+// app is used, so regular visitors effectively never have to sign in again.
+export const SESSION_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+export const SESSION_REFRESH_AFTER_MS = SESSION_MAX_AGE_MS / 2;
 
 const SCRYPT_KEYLEN = 64;
 const SCRYPT_PARAMS = { N: 16384, r: 8, p: 1 };

@@ -12,7 +12,7 @@ export class Store {
     this.dataDir = dataDir;
     this.dbPath = path.join(dataDir, 'db.json');
     this.uploadDir = path.join(dataDir, 'uploads');
-    this.db = { users: [], files: [], folders: [] };
+    this.db = { users: [], files: [], folders: [], settings: {} };
     this.writeQueue = Promise.resolve();
   }
 
@@ -24,6 +24,8 @@ export class Store {
       this.db.users = Array.isArray(parsed.users) ? parsed.users : [];
       this.db.files = Array.isArray(parsed.files) ? parsed.files : [];
       this.db.folders = Array.isArray(parsed.folders) ? parsed.folders : [];
+      this.db.settings =
+        parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : {};
 
       // Migrate older records in place.
       for (const file of this.db.files) {
@@ -54,6 +56,18 @@ export class Store {
   save() {
     this.writeQueue = this.writeQueue.then(() => this._persist());
     return this.writeQueue;
+  }
+
+  // --- settings ------------------------------------------------------------
+
+  getSettings() {
+    return this.db.settings;
+  }
+
+  async updateSettings(patch) {
+    this.db.settings = { ...this.db.settings, ...patch };
+    await this.save();
+    return this.db.settings;
   }
 
   // --- users ---------------------------------------------------------------

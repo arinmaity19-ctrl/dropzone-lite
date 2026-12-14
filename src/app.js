@@ -12,6 +12,7 @@ import { sendZip } from './zip.js';
 import {
   SESSION_COOKIE,
   SESSION_MAX_AGE_MS,
+  SESSION_REFRESH_AFTER_MS,
   createSession,
   hashPassword,
   verifyPassword,
@@ -23,6 +24,7 @@ const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 
 const USERNAME_RE = /^[a-zA-Z0-9_.-]{3,32}$/;
 const MAX_QUOTA_MB = 1_000_000;
+const MAX_FILE_SETTING_MB = 1_000_000_000;
 
 const EXT_TYPES = {
   mp4: 'video/mp4',
@@ -141,20 +143,55 @@ export async function createApp(options = {}) {
   const dataDir = options.dataDir || process.env.DATA_DIR || path.join(process.cwd(), 'data');
   const secret = options.secret || process.env.SESSION_SECRET;
 
-  if (!secret) {
+  await fsp.mkdir(dataDir, { recursive: true });
+
+  // Without SESSION_SECRET, generate one once and keep it in DATA_DIR so
+  // restarts do not invalidate everyone's session. Production stays strict.
+  let sessionSecret = secret;
+  if (!sessionSecret) {
     if (isProd) {
       throw new Error('SESSION_SECRET must be set in production.');
     }
-    console.warn('[warn] SESSION_SECRET not set; using a random one (sessions reset on restart).');
+    const secretFile = path.join(dataDir, '.session-secret');
+    try {
+      sessionSecret = (await fsp.readFile(secretFile, 'utf8')).trim();
+    } catch {
+      sessionSecret = '';
+    }
+    if (!sessionSecret) {
+      sessionSecret = crypto.randomBytes(32).toString('hex');
+      await fsp.writeFile(secretFile, sessionSecret, { mode: 0o600 }).catch(() => {});
+      console.warn('[warn] SESSION_SECRET not set; created one and saved it to', secretFile);
+    }
   }
-  const sessionSecret = secret || crypto.randomBytes(32).toString('hex');
 
-  const maxFileMb = Number(options.maxFileMb || process.env.MAX_FILE_MB || 1024);
-  const maxFileBytes = maxFileMb * 1024 * 1024;
-  const defaultQuotaBytes = Number(options.quotaBytes || process.env.QUOTA_MB || 500) * 1024 * 1024;
+  const envMaxFileMb = Number(options.maxFileMb || process.env.MAX_FILE_MB || 1024);
+  const envDefaultQuotaMb = Number(options.quotaBytes || process.env.QUOTA_MB || 500);
 
   const store = new Store(dataDir);
   await store.init();
+
+  // Settings are editable from the admin panel and survive restarts. The
+  // environment variables only supply the initial defaults.
+  const currentSettings = store.getSettings();
+  const settingsPatch = {};
+  if (!Number.isFinite(currentSettings.maxFileMb)) settingsPatch.maxFileMb = envMaxFileMb;
+  if (!Number.isFinite(currentSettings.defaultQuotaMb)) {
+    settingsPatch.defaultQuotaMb = envDefaultQuotaMb;
+  }
+  if (Object.keys(settingsPatch).length > 0) await store.updateSettings(settingsPatch);
+
+  function maxFileMb() {
+    return store.getSettings().maxFileMb;
+  }
+
+  function maxFileBytes() {
+    return maxFileMb() * 1024 * 1024;
+  }
+
+  function defaultQuotaBytes() {
+    return store.getSettings().defaultQuotaMb * 1024 * 1024;
+  }
 
   // --- admin bootstrap ------------------------------------------------------
   const adminUsername = String(options.adminUsername || process.env.ADMIN_USERNAME || 'admin').trim();
@@ -193,13 +230,24 @@ export async function createApp(options = {}) {
     }
   }
 
-  const upload = multer({
-    storage: multer.diskStorage({
-      destination: (_req, _file, cb) => cb(null, store.uploadDir),
-      filename: (_req, _file, cb) => cb(null, crypto.randomUUID()),
-    }),
-    limits: { fileSize: maxFileBytes, files: 1 },
+  const storage = multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, store.uploadDir),
+    filename: (_req, _file, cb) => cb(null, crypto.randomUUID()),
   });
+
+  // The max upload size can be changed in the admin panel at runtime, so the
+  // multer instance is rebuilt whenever the setting changes.
+  let uploadCache = { mb: -1, middleware: null };
+  function uploadForCurrentSettings() {
+    const mb = maxFileMb();
+    if (uploadCache.mb !== mb) {
+      uploadCache = {
+        mb,
+        middleware: multer({ storage, limits: { fileSize: mb * 1024 * 1024, files: 1 } }),
+      };
+    }
+    return uploadCache.middleware;
+  }
 
   const app = express();
   app.set('trust proxy', 1);
@@ -274,15 +322,31 @@ export async function createApp(options = {}) {
     return next();
   }
 
-  function setSession(res, user) {
+  function setSession(req, res, user) {
+    // Embedded previews (CodeSandbox, Codespaces) are third-party iframes, so
+    // a Lax cookie would be dropped. Over HTTPS use SameSite=None; Secure. On
+    // plain http (localhost) keep Lax so the cookie is accepted.
+    const secureRequest = req.secure || process.env.PUBLIC_URL?.startsWith('https://');
     res.cookie(SESSION_COOKIE, createSession(user.id, sessionSecret), {
       httpOnly: true,
-      sameSite: 'lax',
-      secure: isProd,
+      sameSite: secureRequest ? 'none' : 'lax',
+      secure: Boolean(secureRequest),
       path: '/',
       maxAge: SESSION_MAX_AGE_MS,
     });
   }
+
+  // Sliding sessions: renew the cookie once it is more than half used so
+  // active users are not signed out after 30 days, and embedded previews keep
+  // a fresh cookie.
+  app.use((req, res, next) => {
+    const payload = verifySession(req.cookies?.[SESSION_COOKIE], sessionSecret);
+    if (payload && payload.exp - Date.now() < SESSION_REFRESH_AFTER_MS) {
+      const user = store.findUserById(payload.uid);
+      if (user) setSession(req, res, user);
+    }
+    next();
+  });
 
   function shareBase(req) {
     const configured = process.env.PUBLIC_URL?.trim().replace(/\/+$/, '');
@@ -291,7 +355,7 @@ export async function createApp(options = {}) {
 
   function effectiveQuota(user) {
     // null -> server default, 0 -> unlimited, otherwise MB override.
-    if (!Number.isFinite(user.quotaMb)) return defaultQuotaBytes;
+    if (!Number.isFinite(user.quotaMb)) return defaultQuotaBytes();
     return user.quotaMb === 0 ? 0 : user.quotaMb * 1024 * 1024;
   }
 
@@ -317,6 +381,7 @@ export async function createApp(options = {}) {
         .map((uid) => store.findUserById(uid))
         .filter(Boolean)
         .map((u) => ({ id: u.id, username: u.username })),
+      sharedWithCount: (file.sharedWith || []).length,
     };
   }
 
@@ -334,6 +399,7 @@ export async function createApp(options = {}) {
         .map((uid) => store.findUserById(uid))
         .filter(Boolean)
         .map((u) => ({ id: u.id, username: u.username })),
+      sharedWithCount: (folder.sharedWith || []).length,
     };
   }
 
@@ -348,6 +414,7 @@ export async function createApp(options = {}) {
       owner: owner ? owner.username : 'unknown',
       folderId: folder ? folder.id : file.folderId || null,
       folder: folder ? folder.name : null,
+      sharedWithCount: (file.sharedWith || []).length,
     };
   }
 
@@ -454,7 +521,7 @@ export async function createApp(options = {}) {
         username,
         passwordHash: await hashPassword(password),
       });
-      setSession(res, user);
+      setSession(req, res, user);
       return res.status(201).json({ user: publicUser(user) });
     } catch (err) {
       return next(err);
@@ -474,7 +541,7 @@ export async function createApp(options = {}) {
       if (!user || !ok) {
         return res.status(401).json({ error: 'Wrong username or password.' });
       }
-      setSession(res, user);
+      setSession(req, res, user);
       return res.json({ user: publicUser(user) });
     } catch (err) {
       return next(err);
@@ -524,18 +591,18 @@ export async function createApp(options = {}) {
       shared,
       sharedFolders,
       usage: usageJson(user),
-      limits: { maxFileMb },
+      limits: { maxFileMb: maxFileMb() },
     });
   });
 
   app.post('/api/files', requireAuth, (req, res, next) => {
-    upload.single('file')(req, res, async (err) => {
+    uploadForCurrentSettings().single('file')(req, res, async (err) => {
       if (err) {
         if (err.code === 'LIMIT_FILE_SIZE') {
           await fsp.unlink(req.file?.path ?? '').catch(() => {});
           return res
             .status(413)
-            .json({ error: `File is larger than ${Math.round(maxFileBytes / 1024 / 1024)} MB.` });
+            .json({ error: `File is larger than ${maxFileMb()} MB.` });
         }
         return next(err);
       }
@@ -873,8 +940,8 @@ export async function createApp(options = {}) {
     res.json({
       users: store.listUsers().map((u) => adminUserJson(u, store)),
       defaults: {
-        quotaMb: Math.round(defaultQuotaBytes / 1024 / 1024),
-        maxFileMb,
+        quotaMb: store.getSettings().defaultQuotaMb,
+        maxFileMb: store.getSettings().maxFileMb,
       },
     });
   });
@@ -949,6 +1016,55 @@ export async function createApp(options = {}) {
       }
       await store.deleteUser(target.id);
       return res.status(204).end();
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  // --- admin settings --------------------------------------------------------
+
+  app.get('/api/admin/settings', requireAuth, requireAdmin, (_req, res) => {
+    res.json({
+      maxFileMb: store.getSettings().maxFileMb,
+      defaultQuotaMb: store.getSettings().defaultQuotaMb,
+    });
+  });
+
+  app.patch('/api/admin/settings', requireAuth, requireAdmin, async (req, res, next) => {
+    try {
+      const body = req.body || {};
+      const patch = {};
+
+      if (Object.prototype.hasOwnProperty.call(body, 'maxFileMb')) {
+        const n = Number(body.maxFileMb);
+        if (!Number.isInteger(n) || n < 1 || n > MAX_FILE_SETTING_MB) {
+          return res.status(400).json({
+            error: `Max file size must be 1 to ${MAX_FILE_SETTING_MB} MB.`,
+          });
+        }
+        patch.maxFileMb = n;
+      }
+
+      if (Object.prototype.hasOwnProperty.call(body, 'defaultQuotaMb')) {
+        const q = body.defaultQuotaMb;
+        if (q === null || q === '') {
+          patch.defaultQuotaMb = null;
+        } else {
+          const n = Number(q);
+          if (!Number.isInteger(n) || n < 0 || n > MAX_QUOTA_MB) {
+            return res.status(400).json({
+              error: `Default quota must be 0 (unlimited) to ${MAX_QUOTA_MB} MB, or empty for server default.`,
+            });
+          }
+          patch.defaultQuotaMb = n;
+        }
+      }
+
+      const settings = await store.updateSettings(patch);
+      return res.json({
+        maxFileMb: settings.maxFileMb,
+        defaultQuotaMb: settings.defaultQuotaMb,
+      });
     } catch (err) {
       return next(err);
     }
