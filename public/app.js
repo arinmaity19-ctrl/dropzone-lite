@@ -10,13 +10,23 @@ const state = {
 
 // --- helpers ---------------------------------------------------------------
 
+const OFFLINE_MESSAGE =
+  window.location.protocol === 'file:'
+    ? 'Open the app at http://localhost:3000 — double-clicking index.html cannot reach the server.'
+    : 'Cannot reach the server. Make sure it is running (npm start) and that you opened http://localhost:3000.';
+
 async function api(path, { method = 'GET', body } = {}) {
-  const res = await fetch(path, {
-    method,
-    credentials: 'same-origin',
-    headers: body ? { 'Content-Type': 'application/json' } : undefined,
-    body: body ? JSON.stringify(body) : undefined,
-  });
+  let res;
+  try {
+    res = await fetch(path, {
+      method,
+      credentials: 'same-origin',
+      headers: body ? { 'Content-Type': 'application/json' } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch {
+    throw new Error(OFFLINE_MESSAGE);
+  }
   const data = res.status === 204 ? null : await res.json().catch(() => null);
   if (!res.ok) {
     const err = new Error(data?.error || `Request failed (${res.status})`);
@@ -334,8 +344,9 @@ async function init() {
   try {
     const me = await api('/api/me');
     setUser(me.user);
-  } catch {
+  } catch (err) {
     showView(false);
+    showError($('#authError'), err.message);
   }
 }
 

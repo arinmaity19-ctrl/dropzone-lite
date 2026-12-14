@@ -26,6 +26,10 @@ node --env-file=.env server.js
 
 Then open <http://localhost:3000>.
 
+On Windows you can also just double-click **`start.bat`** — it installs dependencies, creates
+`.env` with a random secret if needed, opens the browser, and runs the server. Keep that window
+open while you use the app; closing it stops the server.
+
 > Node 20+ is required. `--env-file` is built into Node 20.6+, so you don't need dotenv.
 
 Without a `.env` file:
