@@ -22,3 +22,10 @@ android/.idea/
 desktop/bin/
 desktop/obj/
 desktop/publish/
+
+# iOS build output
+ios/build/
+ios/Pods/
+ios/*.xcworkspace
+ios/*.xcodeproj/xcuserdata/
+ios/*.xcodeproj/project.xcworkspace/
