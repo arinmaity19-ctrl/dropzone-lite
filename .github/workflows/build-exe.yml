@@ -28,14 +28,11 @@ jobs:
 
       - name: Install Inno Setup
         run: |
-          $url = "https://files.jrsoftware.org/is/6/innosetup-6.2.2.exe"
-          $out = "$env:TEMP\innosetup.exe"
-          Invoke-WebRequest -Uri $url -OutFile $out
-          & $out /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG="$env:TEMP\innosetup.log"
+          choco install innosetup -y
 
       - name: Build the installer
         run: |
-          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" desktop/DropzoneLite.iss
+          iscc desktop/DropzoneLite.iss
 
       - name: Save the EXE as a workflow artifact
         uses: actions/upload-artifact@v4
