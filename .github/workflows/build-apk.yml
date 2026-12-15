@@ -13,10 +13,11 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    env:
-      ANDROID_HOME: ${{ runner.temp }}/android-sdk
 
     steps:
+      - name: Set Android SDK path
+        run: echo "ANDROID_HOME=$RUNNER_TEMP/android-sdk" >> "$GITHUB_ENV"
+
       - name: Check out the project
         uses: actions/checkout@v4
 
