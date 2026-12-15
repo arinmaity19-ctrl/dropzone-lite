@@ -26,6 +26,13 @@ jobs:
       - name: Publish the Windows app
         run: dotnet publish desktop/DropzoneLite.csproj -c Release -r win-x64 --self-contained true -o desktop/publish
 
+      - name: Install Inno Setup
+        run: choco install innosetup --version 6.2.2
+
+      - name: Build the installer
+        run: |
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" desktop/DropzoneLite.iss
+
       - name: Save the EXE as a workflow artifact
         uses: actions/upload-artifact@v4
         with:
@@ -33,12 +40,24 @@ jobs:
           path: desktop/publish/DropzoneLite.exe
           if-no-files-found: error
 
+      - name: Save the installer as a workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dropzone-lite-installer
+          path: desktop/installer/DropzoneLite-Setup-*.exe
+          if-no-files-found: error
+
       - name: Publish the EXE on a release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: exe-latest
           name: Dropzone Lite Windows app
-          body: Download DropzoneLite.exe, run it, and it opens the Dropzone Lite site as a Windows app.
+          body: |
+            **Portable EXE:** Download `DropzoneLite.exe`, run it directly.
+            
+            **Installer:** Download `DropzoneLite-Setup-1.0.0.exe` for a full installation with Start Menu shortcuts, Desktop icon, and uninstaller.
           overwrite_files: true
           fail_on_unmatched_files: true
-          files: desktop/publish/DropzoneLite.exe
+          files: |
+            desktop/publish/DropzoneLite.exe
+            desktop/installer/DropzoneLite-Setup-*.exe
