@@ -1,0 +1,44 @@
+name: Build Dropzone Lite EXE
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/build-exe.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out the project
+        uses: actions/checkout@v4
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Publish the Windows app
+        run: dotnet publish desktop/DropzoneLite.csproj -c Release -r win-x64 --self-contained true -o desktop/publish
+
+      - name: Save the EXE as a workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dropzone-lite-exe
+          path: desktop/publish/DropzoneLite.exe
+          if-no-files-found: error
+
+      - name: Publish the EXE on a release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: exe-latest
+          name: Dropzone Lite Windows app
+          body: Download DropzoneLite.exe, run it, and it opens the Dropzone Lite site as a Windows app.
+          overwrite_files: true
+          fail_on_unmatched_files: true
+          files: desktop/publish/DropzoneLite.exe

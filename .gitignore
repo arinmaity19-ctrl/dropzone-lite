@@ -17,3 +17,8 @@ android/.gradle/
 android/local.properties
 android/app/build/
 android/.idea/
+
+# Windows app build output
+desktop/bin/
+desktop/obj/
+desktop/publish/
